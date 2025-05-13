@@ -1,0 +1,17 @@
+.{
+    .name = .metro_express,
+    .version = "0.0.0",
+    .fingerprint = 0xc0d85b3f954abfe2, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.14.0",
+    .dependencies = .{
+        .microzig = .{
+            .url = "https://github.com/ZigEmbeddedGroup/microzig/releases/download/0.14.0/microzig.tar.gz",
+            .hash = "microzig-0.14.0-D20YSYovCABVPxJK2cGyiLO9JMDmgqVsGkesD1wlFkR4",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}
