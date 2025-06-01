@@ -3,7 +3,7 @@ const microzig = @import("microzig");
 
 const MicroBuild = microzig.MicroBuild(.{});
 
-pub fn build(b: *std.Build) void {
+pub fn build(b: *std.Build) !void {
     const optimize = b.standardOptimizeOption(.{});
 
     const mz_dep = b.dependency("microzig", .{});
@@ -23,10 +23,11 @@ pub fn build(b: *std.Build) void {
             .name = "ATSAMD51P20A",
             .url = "https://www.microchip.com/en-us/product/atsamd51p20a",
             .register_definition = .{
-                .atdf = b.path("src/chips/ATSAMD51P20A.atdf"),
+                .zig = b.path("src/chip.zig"),
+                //.atdf = b.path("src/chips/ATSAMD51P20A.atdf"),
             },
             .memory_regions = &.{
-                .{ .kind = .flash, .offset = 0x00000000, .length = 1024 * 1024 }, // Embedded Flash
+                .{ .kind = .flash, .offset = 0x00004000, .length = 1024 * 1024 }, // Embedded Flash
                 .{ .kind = .ram, .offset = 0x20000000, .length = 256 * 1024 }, // Embedded SRAM
                 .{ .kind = .ram, .offset = 0x47000000, .length = 8 * 1024 }, // Backup SRAM
                 .{ .kind = .flash, .offset = 0x00804000, .length = 512 }, // NVM User Row
@@ -40,6 +41,20 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .root_source_file = b.path("src/main.zig"),
     });
+    const install_firmware_step = mb.add_install_firmware(firmware, .{ .format = .{ .uf2 = .SAMD51 } });
 
     mb.install_firmware(firmware, .{});
+
+    //const install_uf2_step = mb.add_install_firmware(firmware, .{ .format = .{ .uf2 = .SAMD51 } });
+
+    const cp_artifact_step = b.addSystemCommand(&.{
+        "cp",
+        b.getInstallPath(install_firmware_step.dir, install_firmware_step.dest_rel_path),
+        "/media/corendos/GCM4BOOT/",
+    });
+    cp_artifact_step.step.dependOn(&install_firmware_step.step);
+
+    const upload_step = b.step("upload", "Upload artifact to the board");
+    upload_step.dependOn(&cp_artifact_step.step);
+    upload_step.dependOn(b.getInstallStep());
 }
