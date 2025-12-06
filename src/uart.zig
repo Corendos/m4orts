@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const microzig = @import("microzig");
 
 const Uart = @This();
@@ -20,29 +21,29 @@ pub fn write(str: []const u8) void {
     while (microzig.chip.peripherals.SERCOM0.USART_INT.INTFLAG.read().TXC != 1) {}
 }
 
-pub fn uartInterruptHandler() callconv(.c) void {
-    const flags = microzig.chip.peripherals.SERCOM0.USART_INT.INTFLAG.read();
-    if (flags.RXC == 1) {
-        const data = @as(u8, @truncate(microzig.chip.peripherals.SERCOM0.USART_INT.DATA.read().DATA));
-        uart_data.rx_buffer.write(data) catch {};
-    }
-
-    if (flags.DRE == 1) {
-        if (uart_data.tx_buffer.read()) |byte| {
-            microzig.chip.peripherals.SERCOM0.USART_INT.DATA.write_raw(byte);
-        } else {
-            //DRE is bit 0
-            microzig.chip.peripherals.SERCOM0.USART_INT.INTENCLR.write_raw(0b0000_0001);
-        }
-    }
-}
+//pub fn uartInterruptHandler() callconv(.c) void {
+//    const flags = microzig.chip.peripherals.SERCOM0.USART_INT.INTFLAG.read();
+//    if (flags.RXC == 1) {
+//        const data = @as(u8, @truncate(microzig.chip.peripherals.SERCOM0.USART_INT.DATA.read().DATA));
+//        uart_data.rx_buffer.write(data) catch {};
+//    }
+//
+//    if (flags.DRE == 1) {
+//        if (uart_data.tx_buffer.read()) |byte| {
+//            microzig.chip.peripherals.SERCOM0.USART_INT.DATA.write_raw(byte);
+//        } else {
+//            //DRE is bit 0
+//            microzig.chip.peripherals.SERCOM0.USART_INT.INTENCLR.write_raw(0b0000_0001);
+//        }
+//    }
+//}
 
 var global_rx_buffer: [256]u8 = undefined;
 var global_tx_buffer: [256]u8 = undefined;
-pub var uart_data: UartData = .{
-    .rx_buffer = .{ .data = &global_rx_buffer, .write_index = 0, .read_index = 0 },
-    .tx_buffer = .{ .data = &global_tx_buffer, .write_index = 0, .read_index = 0 },
-};
+//pub var uart_data: UartData = .{
+//    .rx_buffer = .{ .data = &global_rx_buffer, .write_index = 0, .read_index = 0 },
+//    .tx_buffer = .{ .data = &global_tx_buffer, .write_index = 0, .read_index = 0 },
+//};
 
 pub const UartData = struct {
     rx_buffer: std.RingBuffer,
@@ -50,20 +51,25 @@ pub const UartData = struct {
 };
 
 pub const SimpleUartWriter = struct {
-    pub const Error = error{};
+    interface: std.Io.Writer,
 
-    pub fn write(self: *SimpleUartWriter, bytes: []const u8) Error!usize {
-        _ = self;
-        Uart.write(bytes);
-        return bytes.len;
+    pub fn init() SimpleUartWriter {
+        return .{
+            .interface = .{
+                .end = 0,
+                .buffer = &.{},
+                .vtable = &.{
+                    .drain = drain,
+                },
+            },
+        };
     }
 
-    pub fn writeAll(self: *SimpleUartWriter, bytes: []const u8) Error!void {
-        var written: usize = 0;
-        while (written < bytes.len) {
-            const count = try self.write(bytes[written..]);
-            written += count;
-        }
+    pub fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        _ = w; // autofix
+        _ = splat; // autofix
+        Uart.write(data[0]);
+        return data[0].len;
     }
 };
 

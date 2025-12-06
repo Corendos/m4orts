@@ -69,8 +69,7 @@ pub fn nakedServiceCallHandler() callconv(.naked) void {
         \\bx lr
         :
         : [current_task_id_ptr] "r" (&current_task_id),
-        : "r0", "r1"
-    );
+        : .{ .r0 = true, .r1 = true });
 }
 
 export fn serviceCallHandler(task: *Task, stack_pointer: u32) callconv(.c) void {
@@ -145,7 +144,7 @@ export fn serviceCallHandler(task: *Task, stack_pointer: u32) callconv(.c) void 
                     wakeup_task.state = .ready;
                     const extended_context = wakeup_task.savedExtendedContext();
                     extended_context.r0 = @intFromEnum(Result.ok);
-                    need_reschedule = true;
+                    need_reschedule = false;
                 }
             }
             context.r0 = @intFromEnum(Result.ok);
@@ -177,8 +176,7 @@ pub fn syscall0(syscall: Syscall) callconv(.c) u32 {
     const result = asm volatile ("svc #0"
         : [ret] "={r0}" (-> u32),
         : [r0] "{r0}" (@intFromEnum(syscall)),
-        : "r0", "memory", "cc"
-    );
+        : .{ .r0 = true, .memory = true });
     return result;
 }
 
@@ -187,8 +185,7 @@ pub fn syscall1(syscall: Syscall, r1: u32) callconv(.c) u32 {
         : [ret] "={r0}" (-> u32),
         : [r0] "{r0}" (@intFromEnum(syscall)),
           [r1] "{r1}" (r1),
-        : "r0", "r1", "memory", "cc"
-    );
+        : .{ .r0 = true, .r1 = true, .memory = true });
     return result;
 }
 
@@ -198,8 +195,7 @@ pub fn syscall2(syscall: Syscall, r1: u32, r2: u32) callconv(.c) u32 {
         : [r0] "{r0}" (@intFromEnum(syscall)),
           [r1] "{r1}" (r1),
           [r2] "{r2}" (r2),
-        : "r0", "r1", "r2", "memory", "cc"
-    );
+        : .{ .r0 = true, .r1 = true, .r2 = true, .memory = true });
     return result;
 }
 

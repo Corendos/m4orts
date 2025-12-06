@@ -18,11 +18,12 @@ fn log(
 ) void {
     const level_txt = comptime message_level.asText();
     const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
-    var bw = std.io.BufferedWriter(256, uart.SimpleUartWriter){ .unbuffered_writer = .{} };
-    const writer = bw.writer();
+    var uart_writer: uart.SimpleUartWriter = .init();
 
-    writer.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
-    bw.flush() catch return;
+    microzig.cpu.interrupt.disable_interrupts();
+    defer microzig.cpu.interrupt.enable_interrupts();
+    uart_writer.interface.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
+    uart_writer.interface.flush() catch return;
 }
 
 export fn printValue(value: u32) callconv(.c) void {
@@ -58,31 +59,47 @@ pub fn pendSvHandler() callconv(.naked) void {
         \\bx lr
         :
         : [current_task_id] "r" (current_task_id_ptr),
-        : "r0", "r1", "memory"
-    );
+        : .{ .r0 = true, .r1 = true, .memory = true });
 }
+
+var timestamps: [5]u64 = undefined;
 
 pub fn task1Main() callconv(.c) void {
     var result = os.semaphoreInit(0, 0);
-    std.log.info("[{d:0>11}] [task1] semaphoreInit result: {}", .{ os.getTime(), result });
+    timestamps[0] = os.getTime();
+    //std.log.info("[{d:0>11}] [task1] semaphoreInit result: {}", .{ os.getTime(), result });
     _ = os.sleep(2000);
-    std.log.info("[{d:0>11}] [task1] Wake up!", .{os.getTime()});
+    timestamps[1] = os.getTime();
+    //std.log.info("[{d:0>11}] [task1] Wake up!", .{os.getTime()});
     result = os.semaphoreSignal(0);
-    std.log.info("[{d:0>11}] [task1] Semaphore signaled! (result: {})", .{ os.getTime(), result });
-    while (true) {
-        std.log.info("[{d:0>11}] [task1]", .{os.getTime()});
-    }
+    timestamps[2] = os.getTime();
+    //std.log.info("[{d:0>11}] [task1] Semaphore signaled! (result: {})", .{ os.getTime(), result });
+    os.yield();
+    //while (true) {
+    //    std.log.info("[{d:0>11}] [task1]", .{os.getTime()});
+    //}
+    hang();
 }
 
 pub fn task2Main() callconv(.c) void {
     _ = os.sleep(100);
-    std.log.info("[{d:0>11}] [task2] Wake up! Wait for semaphore", .{os.getTime()});
+    timestamps[3] = os.getTime();
+    //std.log.info("[{d:0>11}] [task2] Wake up! Wait for semaphore", .{os.getTime()});
     const result = os.semaphoreWait(0);
-    std.log.info("[{d:0>11}] [task2] Semaphore signaled! (result: {})", .{ os.getTime(), result });
-    while (true) {
-        std.log.info("[{d:0>11}] [task2]", .{os.getTime()});
-    }
-    //hang();
+    _ = result; // autofix
+    timestamps[4] = os.getTime();
+    //std.log.info("[{d:0>11}] [task2] Semaphore signaled! (result: {})", .{ os.getTime(), result });
+    //while (true) {
+    //    std.log.info("[{d:0>11}] [task2]", .{os.getTime()});
+    //}
+    std.log.info(
+        \\[{d:0>11}] [task1] semaphoreInit
+        \\[{d:0>11}] [task2] Wake up! Wait for semaphore
+        \\[{d:0>11}] [task1] Wake up!
+        \\[{d:0>11}] [task1] Semaphore signaled!
+        \\[{d:0>11}] [task2] Semaphore signaled!
+    , .{ timestamps[0], timestamps[3], timestamps[1], timestamps[2], timestamps[4] });
+    hang();
 }
 
 pub fn task3Main() callconv(.c) void {
@@ -95,10 +112,10 @@ pub const microzig_options: microzig.Options = .{
         .SVCall = microzig.interrupt.Handler{ .naked = os.nakedServiceCallHandler },
         .PendSV = microzig.interrupt.Handler{ .naked = pendSvHandler },
         .SysTick = microzig.interrupt.Handler{ .c = os.sysTickHandler },
-        .SERCOM0_SERCOM0_0 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
-        .SERCOM0_SERCOM0_1 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
-        .SERCOM0_SERCOM0_2 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
-        .SERCOM0_SERCOM0_OTHER = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        //.SERCOM0_SERCOM0_0 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        //.SERCOM0_SERCOM0_1 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        //.SERCOM0_SERCOM0_2 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        //.SERCOM0_SERCOM0_OTHER = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
     },
     .log_level = .info,
     .logFn = log,
@@ -286,6 +303,6 @@ pub fn main() !void {
 fn hang() void {
     while (true) {
         // "this loop has side effects, don't optimize the endless loop away please. thanks!"
-        asm volatile ("" ::: "memory");
+        asm volatile ("" ::: .{ .memory = true });
     }
 }

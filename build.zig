@@ -1,4 +1,5 @@
 const std = @import("std");
+
 const microzig = @import("microzig");
 
 const MicroBuild = microzig.MicroBuild(.{});
@@ -23,14 +24,14 @@ pub fn build(b: *std.Build) !void {
             .name = "ATSAMD51P20A",
             .url = "https://www.microchip.com/en-us/product/atsamd51p20a",
             .register_definition = .{
-                .zig = b.path("src/chip.zig"),
-                //.atdf = b.path("src/chips/ATSAMD51P20A.atdf"),
+                //.zig = b.path("src/chip.zig"),
+                .atdf = b.path("src/chips/ATSAMD51P20A.atdf"),
             },
             .memory_regions = &.{
-                .{ .kind = .flash, .offset = 0x00004000, .length = 1024 * 1024 }, // Embedded Flash
-                .{ .kind = .ram, .offset = 0x20000000, .length = 256 * 1024 }, // Embedded SRAM
-                .{ .kind = .ram, .offset = 0x47000000, .length = 8 * 1024 }, // Backup SRAM
-                .{ .kind = .flash, .offset = 0x00804000, .length = 512 }, // NVM User Row
+                .{ .tag = .flash, .offset = 0x00004000, .length = 1024 * 1024, .access = .rwx }, // Embedded Flash
+                .{ .tag = .ram, .offset = 0x20000000, .length = 256 * 1024, .access = .rwx }, // Embedded SRAM
+                .{ .tag = .ram, .offset = 0x47000000, .length = 8 * 1024, .access = .rwx }, // Backup SRAM
+                .{ .tag = .flash, .offset = 0x00804000, .length = 512, .access = .rwx }, // NVM User Row
             },
         },
     };
