@@ -4,6 +4,8 @@ const microzig = @import("microzig");
 const peripherals = microzig.chip.peripherals;
 
 const config = @import("config.zig");
+const uart = @import("uart.zig");
+const debug = @import("debug.zig");
 
 pub const Syscall = enum(u8) {
     invalid,
@@ -13,6 +15,8 @@ pub const Syscall = enum(u8) {
     semaphore_wait,
     semaphore_signal,
     get_time,
+    uart_read,
+    uart_write,
 };
 
 pub const Result = enum(u32) {
@@ -21,13 +25,22 @@ pub const Result = enum(u32) {
     invalid_argument,
 };
 
+const semaphore_count = 16;
+var semaphores: [semaphore_count]Semaphore = @splat(Semaphore{});
+
 pub const Semaphore = struct {
     count: i32 = 0,
     wait_queue: std.bit_set.IntegerBitSet(16) = .initEmpty(),
 };
 
-const semaphore_count = 16;
-var semaphores: [semaphore_count]Semaphore = [_]Semaphore{.{}} ** semaphore_count;
+pub const WaitIndex = enum(u8) {
+    unused = 0xff,
+    _,
+
+    pub fn toInt(self: WaitIndex) u8 {
+        return @intFromEnum(self);
+    }
+};
 
 pub inline fn yield() void {
     _ = syscall0(Syscall.yield);
@@ -47,6 +60,39 @@ pub fn semaphoreWait(semaphore_id: u32) callconv(.c) Result {
 
 pub fn semaphoreSignal(semaphore_id: u32) callconv(.c) Result {
     return @enumFromInt(syscall1(Syscall.semaphore_signal, semaphore_id));
+}
+
+pub fn uartRead(buf: [*]u8, buf_len: *u32) Result {
+    if (uart.uart_0_context.rx_buffer.empty()) {
+        // Do the syscall
+        const result: Result = @enumFromInt(syscall0(Syscall.uart_read));
+        if (result != .ok) return result;
+    }
+
+    var i: u32 = 0;
+    while (i < buf_len.*) : (i += 1) {
+        const byte = uart.uart_0_context.rx_buffer.pop() orelse break;
+        buf[i] = byte;
+    }
+
+    buf_len.* = i;
+    return .ok;
+}
+
+pub fn uartWrite(buf: [*]const u8, buf_len: *u32) Result {
+    // Do the syscall
+    const result: Result = @enumFromInt(syscall0(Syscall.uart_write));
+    if (result != .ok) return result;
+
+    var i: u32 = 0;
+    while (i < buf_len.*) : (i += 1) {
+        if (!uart.uart_0_context.tx_buffer.push(buf[i])) break;
+        // DRE is bit 0
+        microzig.chip.peripherals.SERCOM0.USART_INT.INTENSET.write_raw(0b0000_0001);
+    }
+
+    buf_len.* = i;
+    return .ok;
 }
 
 pub fn getTime() callconv(.c) u64 {
@@ -72,6 +118,78 @@ pub fn nakedServiceCallHandler() callconv(.naked) void {
         : .{ .r0 = true, .r1 = true });
 }
 
+fn semaphoreInitSyscall(context: *Context) bool {
+    const semaphore_id = context.r1;
+    if (semaphore_id > semaphore_count) {
+        context.r0 = @intFromEnum(Result.invalid_argument);
+        return false;
+    }
+    const semaphore_value: i32 = @bitCast(context.r2);
+    const semaphore: *Semaphore = &semaphores[semaphore_id];
+    semaphore.count = semaphore_value;
+    semaphore.wait_queue = .initEmpty();
+    context.r0 = @intFromEnum(Result.ok);
+
+    return false;
+}
+
+fn semaphoreWaitSyscall(task: *Task, context: *Context) bool {
+    const semaphore_id = context.r1;
+    if (semaphore_id > semaphore_count) {
+        context.r0 = @intFromEnum(Result.invalid_argument);
+        return false;
+    }
+
+    const semaphore: *Semaphore = &semaphores[semaphore_id];
+    microzig.cpu.interrupt.disable_interrupts();
+    defer microzig.cpu.interrupt.enable_interrupts();
+
+    var need_reschedule: bool = false;
+    if (semaphore.count <= 0) {
+        task.current_syscall = .semaphore_wait;
+        task.state = .sleeping;
+        if (task.id.index == 3) {
+            debug.enableDebugLed();
+        }
+        semaphore.wait_queue.set(task.id.index);
+        need_reschedule = true;
+    } else {
+        context.r0 = @intFromEnum(Result.ok);
+        semaphore.count -= 1;
+    }
+    return need_reschedule;
+}
+
+fn semaphoreSignalSyscall(context: *Context) bool {
+    const semaphore_id = context.r1;
+    if (semaphore_id > semaphore_count) {
+        context.r0 = @intFromEnum(Result.invalid_argument);
+        return false;
+    }
+    const semaphore: *Semaphore = &semaphores[semaphore_id];
+    microzig.cpu.interrupt.disable_interrupts();
+    defer microzig.cpu.interrupt.enable_interrupts();
+
+    semaphore.count += 1;
+    var need_reschedule: bool = false;
+    if (semaphore.count > 0) {
+        if (semaphore.wait_queue.findFirstSet()) |task_index| {
+            semaphore.wait_queue.unset(task_index);
+            const wakeup_task = getTaskFromIndex(task_index);
+            std.debug.assert(wakeup_task.state == .sleeping);
+            std.debug.assert(wakeup_task.current_syscall == .semaphore_wait);
+            wakeup_task.current_syscall = .invalid;
+            wakeup_task.state = .ready;
+            semaphore.count -= 1;
+            const extended_context = wakeup_task.savedExtendedContext();
+            extended_context.r0 = @intFromEnum(Result.ok);
+            need_reschedule = false;
+        }
+    }
+    context.r0 = @intFromEnum(Result.ok);
+    return need_reschedule;
+}
+
 export fn serviceCallHandler(task: *Task, stack_pointer: u32) callconv(.c) void {
     const context: *Context = @ptrFromInt(stack_pointer);
     const syscall: Syscall = @enumFromInt(context.r0);
@@ -91,63 +209,14 @@ export fn serviceCallHandler(task: *Task, stack_pointer: u32) callconv(.c) void 
                 context.r0 = @intFromEnum(Result.ok);
             }
         },
-        .semaphore_init => b: {
-            const semaphore_id = context.r1;
-            if (semaphore_id > semaphore_count) {
-                context.r0 = @intFromEnum(Result.invalid_argument);
-                break :b;
-            }
-            const semaphore_value: i32 = @bitCast(context.r2);
-            const semaphore: *Semaphore = &semaphores[semaphore_id];
-            semaphore.count = semaphore_value;
-            semaphore.wait_queue = .initEmpty();
-            context.r0 = @intFromEnum(Result.ok);
+        .semaphore_init => {
+            need_reschedule = semaphoreInitSyscall(context);
         },
-        .semaphore_wait => b: {
-            const semaphore_id = context.r1;
-            if (semaphore_id > semaphore_count) {
-                context.r0 = @intFromEnum(Result.invalid_argument);
-                break :b;
-            }
-            const semaphore: *Semaphore = &semaphores[semaphore_id];
-            {
-                microzig.cpu.interrupt.disable_interrupts();
-                defer microzig.cpu.interrupt.enable_interrupts();
-                if (semaphore.count <= 0) {
-                    task.current_syscall = .semaphore_wait;
-                    task.state = .sleeping;
-                    semaphore.wait_queue.set(task.id.index);
-                    need_reschedule = true;
-                } else {
-                    context.r0 = @intFromEnum(Result.ok);
-                }
-                semaphore.count -= 1;
-            }
+        .semaphore_wait => {
+            need_reschedule = semaphoreWaitSyscall(task, context);
         },
-        .semaphore_signal => b: {
-            const semaphore_id = context.r1;
-            if (semaphore_id > semaphore_count) {
-                context.r0 = @intFromEnum(Result.invalid_argument);
-                break :b;
-            }
-            const semaphore: *Semaphore = &semaphores[semaphore_id];
-            {
-                microzig.cpu.interrupt.disable_interrupts();
-                defer microzig.cpu.interrupt.enable_interrupts();
-
-                semaphore.count += 1;
-                if (semaphore.wait_queue.findFirstSet()) |task_index| {
-                    const wakeup_task = getTaskFromIndex(task_index);
-                    std.debug.assert(wakeup_task.state == .sleeping);
-                    std.debug.assert(wakeup_task.current_syscall == .semaphore_wait);
-                    wakeup_task.current_syscall = .invalid;
-                    wakeup_task.state = .ready;
-                    const extended_context = wakeup_task.savedExtendedContext();
-                    extended_context.r0 = @intFromEnum(Result.ok);
-                    need_reschedule = false;
-                }
-            }
-            context.r0 = @intFromEnum(Result.ok);
+        .semaphore_signal => {
+            need_reschedule = semaphoreSignalSyscall(context);
         },
         .get_time => {
             microzig.cpu.interrupt.disable_interrupts();
@@ -159,6 +228,32 @@ export fn serviceCallHandler(task: *Task, stack_pointer: u32) callconv(.c) void 
             const elapsed_ns: u64 = @as(u64, tick_count) * std.time.ns_per_ms + period_elapsed * ns_per_period;
             const return_value: *u64 = @ptrFromInt(context.r1);
             return_value.* = elapsed_ns;
+        },
+        .uart_read => {
+            microzig.cpu.interrupt.disable_interrupts();
+            defer microzig.cpu.interrupt.enable_interrupts();
+
+            if (!uart.uart_0_context.rx_buffer.empty()) {
+                context.r0 = @intFromEnum(Result.ok);
+            } else {
+                uart.uart_0_context.rx_wait = @enumFromInt(task.id.index);
+                task.current_syscall = .uart_read;
+                task.state = .sleeping;
+                need_reschedule = true;
+            }
+        },
+        .uart_write => {
+            microzig.cpu.interrupt.disable_interrupts();
+            defer microzig.cpu.interrupt.enable_interrupts();
+
+            if (!uart.uart_0_context.tx_buffer.full()) {
+                context.r0 = @intFromEnum(Result.ok);
+            } else {
+                uart.uart_0_context.tx_wait = @enumFromInt(task.id.index);
+                task.current_syscall = .uart_write;
+                task.state = .sleeping;
+                need_reschedule = true;
+            }
         },
         else => unreachable,
     }
@@ -425,8 +520,8 @@ pub fn initTaskArray() void {
 
 fn idleTask() callconv(.c) void {
     while (true) {
-        //std.log.info("Idling...", .{});
-        asm volatile ("wfi");
+        std.log.info("Idling...", .{});
+        //asm volatile ("wfi");
     }
     unreachable;
 }

@@ -3,6 +3,8 @@ const std = @import("std");
 const microzig = @import("microzig");
 const peripherals = microzig.chip.peripherals;
 
+const debug = @import("debug.zig");
+
 const config = @import("config.zig");
 const os = @import("os.zig");
 const Task = os.Task;
@@ -10,6 +12,7 @@ const uart = @import("uart.zig");
 
 const current_task_id_ptr = &os.current_task_id;
 
+var blocking_log: bool = true;
 fn log(
     comptime message_level: std.log.Level,
     comptime scope: @Type(.enum_literal),
@@ -18,12 +21,15 @@ fn log(
 ) void {
     const level_txt = comptime message_level.asText();
     const prefix2 = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
-    var uart_writer: uart.SimpleUartWriter = .init();
 
-    microzig.cpu.interrupt.disable_interrupts();
-    defer microzig.cpu.interrupt.enable_interrupts();
-    uart_writer.interface.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
-    uart_writer.interface.flush() catch return;
+    if (blocking_log) {
+        var writer: uart.BlockingUartWriter = .init();
+        writer.interface.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
+        writer.interface.flush() catch return;
+    } else {
+        uart.uart0_writer.interface.print(level_txt ++ prefix2 ++ format ++ "\n", args) catch return;
+        uart.uart0_writer.interface.flush() catch return;
+    }
 }
 
 export fn printValue(value: u32) callconv(.c) void {
@@ -62,47 +68,34 @@ pub fn pendSvHandler() callconv(.naked) void {
         : .{ .r0 = true, .r1 = true, .memory = true });
 }
 
-var timestamps: [5]u64 = undefined;
+var buf: [256]u8 = undefined;
 
 pub fn task1Main() callconv(.c) void {
-    var result = os.semaphoreInit(0, 0);
-    timestamps[0] = os.getTime();
-    //std.log.info("[{d:0>11}] [task1] semaphoreInit result: {}", .{ os.getTime(), result });
-    _ = os.sleep(2000);
-    timestamps[1] = os.getTime();
-    //std.log.info("[{d:0>11}] [task1] Wake up!", .{os.getTime()});
-    result = os.semaphoreSignal(0);
-    timestamps[2] = os.getTime();
-    //std.log.info("[{d:0>11}] [task1] Semaphore signaled! (result: {})", .{ os.getTime(), result });
-    os.yield();
-    //while (true) {
-    //    std.log.info("[{d:0>11}] [task1]", .{os.getTime()});
-    //}
+    std.log.info("Hello from task1", .{});
+    _ = os.semaphoreInit(0, 1);
+    while (true) {
+        var reader: uart.SimpleUartReader = .init(&buf);
+        const slice = reader.interface.takeDelimiterExclusive('\r') catch unreachable;
+        std.log.info("Received: {s}", .{slice});
+    }
     hang();
 }
 
 pub fn task2Main() callconv(.c) void {
-    _ = os.sleep(100);
-    timestamps[3] = os.getTime();
-    //std.log.info("[{d:0>11}] [task2] Wake up! Wait for semaphore", .{os.getTime()});
-    const result = os.semaphoreWait(0);
-    _ = result; // autofix
-    timestamps[4] = os.getTime();
-    //std.log.info("[{d:0>11}] [task2] Semaphore signaled! (result: {})", .{ os.getTime(), result });
-    //while (true) {
-    //    std.log.info("[{d:0>11}] [task2]", .{os.getTime()});
-    //}
-    std.log.info(
-        \\[{d:0>11}] [task1] semaphoreInit
-        \\[{d:0>11}] [task2] Wake up! Wait for semaphore
-        \\[{d:0>11}] [task1] Wake up!
-        \\[{d:0>11}] [task1] Semaphore signaled!
-        \\[{d:0>11}] [task2] Semaphore signaled!
-    , .{ timestamps[0], timestamps[3], timestamps[1], timestamps[2], timestamps[4] });
+    while (true) {
+        _ = os.semaphoreWait(0);
+        std.log.info("1", .{});
+        _ = os.semaphoreSignal(0);
+    }
     hang();
 }
 
 pub fn task3Main() callconv(.c) void {
+    while (true) {
+        _ = os.semaphoreWait(0);
+        std.log.info("2", .{});
+        _ = os.semaphoreSignal(0);
+    }
     hang();
 }
 
@@ -112,9 +105,9 @@ pub const microzig_options: microzig.Options = .{
         .SVCall = microzig.interrupt.Handler{ .naked = os.nakedServiceCallHandler },
         .PendSV = microzig.interrupt.Handler{ .naked = pendSvHandler },
         .SysTick = microzig.interrupt.Handler{ .c = os.sysTickHandler },
-        //.SERCOM0_SERCOM0_0 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        .SERCOM0_SERCOM0_0 = microzig.interrupt.Handler{ .c = uart.transmitHandler },
         //.SERCOM0_SERCOM0_1 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
-        //.SERCOM0_SERCOM0_2 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
+        .SERCOM0_SERCOM0_2 = microzig.interrupt.Handler{ .c = uart.receiveHandler },
         //.SERCOM0_SERCOM0_OTHER = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
     },
     .log_level = .info,
@@ -125,21 +118,7 @@ fn enableFpu() void {
     microzig.chip.peripherals.SystemControl.CPACR.modify(.{ .CP10 = .FULL, .CP11 = .FULL });
 }
 
-fn enableDebugLed() void {
-    microzig.chip.peripherals.PORT.GROUP[1].OUTSET.write(.{ .OUTSET = 0b00000000_00000000_00000000_00000010 });
-}
-
-fn disableDebugLed() void {
-    microzig.chip.peripherals.PORT.GROUP[1].OUTCLR.write(.{ .OUTCLR = 0b00000000_00000000_00000000_00000010 });
-}
-
-fn toggleDebugLed() void {
-    microzig.chip.peripherals.PORT.GROUP[1].OUTTGL.write(.{ .OUTTGL = 0b00000000_00000000_00000000_00000010 });
-}
-
 fn configureClocks() void {
-    enableDebugLed();
-
     // Temporarily put GCLK0 on internal oscillator
     microzig.chip.peripherals.GCLK.GENCTRL[0].modify(.{ .SRC = .OSCULP32K });
     while (true) {
@@ -178,7 +157,6 @@ fn configureClocks() void {
     });
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSYNCBUSY.read().ENABLE != 0) {}
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSTATUS.read().CLKRDY == 0) {}
-    disableDebugLed();
 
     //while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSTATUS.read().LOCK != 1) {}
 
@@ -202,8 +180,8 @@ fn configureClocks() void {
 const FPCCR: *volatile microzig.mmio.Mmio(packed struct(u32) { raw: u32 }) = @ptrFromInt(0xE000EF34);
 
 pub fn main() !void {
+    debug.configureDebugLed();
     enableFpu();
-    microzig.chip.peripherals.PORT.GROUP[1].DIRSET.write(.{ .DIRSET = 0b00000000_00000000_00000000_00000010 });
     configureClocks();
     uart.configure();
 
@@ -289,11 +267,13 @@ pub fn main() !void {
     os.initIdleTask();
 
     const task1 = try Task.create(&task1Main);
-    const task2 = try Task.create(&task2Main);
-    const task3 = try Task.create(&task3Main);
-    _ = task1;
-    _ = task2;
-    _ = task3;
+    std.log.info("task1 index: {}", .{task1.id.index});
+    //const task2 = try Task.create(&task2Main);
+    //std.log.info("task2 index: {}", .{task2.id.index});
+    //const task3 = try Task.create(&task3Main);
+    //std.log.info("task3 index: {}", .{task3.id.index});
+
+    //blocking_log = false;
 
     os.requestPendSv();
 
