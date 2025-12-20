@@ -36,56 +36,20 @@ export fn printValue(value: u32) callconv(.c) void {
     std.log.info("value: 0x{x:0>8}", .{value});
 }
 
-pub fn pendSvHandler() callconv(.naked) void {
-    asm volatile (
-        \\ldr r0, [%[current_task_id]]
-        \\
-        \\push {r1, r2, r3}
-        \\bl getTaskFromId
-        \\pop {r1, r2, r3}
-        \\
-        \\mrs r1, psp
-        \\stmdb r1!, {r4-r11}
-        \\str r1, [r0]
-        \\
-        \\push {r0, r1, r2, r3}
-        \\bl pickNextTask
-        \\pop {r0, r1, r2, r3}
-        \\
-        \\ldr r0, [%[current_task_id]]
-        \\
-        \\push {r1, r2, r3}
-        \\bl getTaskFromId
-        \\pop {r1, r2, r3}
-        \\
-        \\ldr r1, [r0]
-        \\ldmia r1!, {r4-r11}
-        \\msr psp, r1
-        \\ldr lr, =0xFFFFFFFD
-        \\bx lr
-        :
-        : [current_task_id] "r" (current_task_id_ptr),
-        : .{ .r0 = true, .r1 = true, .memory = true });
-}
-
 var buf: [256]u8 = undefined;
 
 pub fn task1Main() callconv(.c) void {
-    std.log.info("Hello from task1", .{});
-    _ = os.semaphoreInit(0, 1);
     while (true) {
-        var reader: uart.SimpleUartReader = .init(&buf);
-        const slice = reader.interface.takeDelimiterExclusive('\r') catch unreachable;
-        std.log.info("Received: {s}", .{slice});
+        std.log.info("Hello from task1", .{});
+        os.yield2();
     }
     hang();
 }
 
 pub fn task2Main() callconv(.c) void {
     while (true) {
-        _ = os.semaphoreWait(0);
-        std.log.info("1", .{});
-        _ = os.semaphoreSignal(0);
+        std.log.info("Hello from task2", .{});
+        os.yield2();
     }
     hang();
 }
@@ -103,7 +67,7 @@ pub const microzig_options: microzig.Options = .{
     .interrupts = .{
         .HardFault = microzig.interrupt.Handler{ .c = os.customHandler },
         .SVCall = microzig.interrupt.Handler{ .naked = os.nakedServiceCallHandler },
-        .PendSV = microzig.interrupt.Handler{ .naked = pendSvHandler },
+        .PendSV = microzig.interrupt.Handler{ .naked = os.pendSvHandler },
         .SysTick = microzig.interrupt.Handler{ .c = os.sysTickHandler },
         .SERCOM0_SERCOM0_0 = microzig.interrupt.Handler{ .c = uart.transmitHandler },
         //.SERCOM0_SERCOM0_1 = microzig.interrupt.Handler{ .c = uart.uartInterruptHandler },
@@ -268,13 +232,14 @@ pub fn main() !void {
 
     const task1 = try Task.create(&task1Main);
     std.log.info("task1 index: {}", .{task1.id.index});
-    //const task2 = try Task.create(&task2Main);
-    //std.log.info("task2 index: {}", .{task2.id.index});
+    const task2 = try Task.create(&task2Main);
+    std.log.info("task2 index: {}", .{task2.id.index});
     //const task3 = try Task.create(&task3Main);
     //std.log.info("task3 index: {}", .{task3.id.index});
 
     //blocking_log = false;
 
+    os.schedule();
     os.requestPendSv();
 
     unreachable;

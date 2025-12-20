@@ -46,6 +46,11 @@ pub inline fn yield() void {
     _ = syscall0(Syscall.yield);
 }
 
+pub inline fn yield2() void {
+    schedule();
+    requestPendSv();
+}
+
 pub fn sleep(tick: u32) callconv(.c) Result {
     return @enumFromInt(syscall1(Syscall.sleep, tick));
 }
@@ -320,18 +325,6 @@ pub var tick_count: u32 = 0;
 
 pub fn sysTickHandler() callconv(.c) void {
     tick_count += 1;
-    const counter_value: u24 = peripherals.SysTick.CVR.read().CURRENT;
-    const period_elapsed = config.tick_period - 1 - counter_value;
-    const ns_per_period = 1_000_000_000 / config.clock_frequency;
-    const elapsed_ns: u64 = @as(u64, tick_count) * std.time.ns_per_ms + period_elapsed * ns_per_period;
-    //peripherals.TC0.COUNT32.CTRLBSET.write(.{ .DIR = 0, .LUPD = 0, .ONESHOT = 0, .CMD = .READSYNC });
-    //while (peripherals.TC0.COUNT32.SYNCBUSY.read().CTRLB != 0) {}
-    //while (peripherals.TC0.COUNT32.CTRLBSET.read().CMD != .NONE) {}
-    //const counter_value = peripherals.TC0.COUNT32.COUNT.read().COUNT;
-    //const elapsed_ms: f32 = @as(f32, @floatFromInt(total_counter)) / 120_000;
-
-    _ = elapsed_ns;
-    //std.log.info("SysTick ! {d} {d}ms", .{ counter_value, elapsed_ns });
 
     for (0..task_count) |i| {
         const task = getTaskFromIndex(i);
@@ -345,25 +338,21 @@ pub fn sysTickHandler() callconv(.c) void {
         }
     }
 
-    const task = getTaskFromId(current_task_id);
-    task.state = .ready;
+    schedule();
     requestPendSv();
 }
 
-pub export fn pickNextTask() callconv(.c) void {
-    const start_index: usize = current_task_id.index;
+pub export fn schedule() callconv(.c) void {
+    const start_index: usize = current_task.id.index;
 
     for (0..task_count) |i| {
         const index = (start_index + i + 1) % task_count;
         const task = getTaskFromIndex(index);
         if (task.state == .ready) {
-            current_task_id = task.id;
+            next_task = task;
             break;
         }
     }
-
-    const task = getTaskFromId(current_task_id);
-    std.debug.assert(task.state == .ready);
 }
 
 pub const TaskState = enum(u8) {
@@ -497,6 +486,9 @@ const task_stack_size = 4096;
 const task_count = 16;
 pub export var current_task_id: TaskId = .zero();
 
+pub export var current_task: *Task = undefined;
+pub export var next_task: *Task = undefined;
+
 pub export fn getTaskFromIndex(index: usize) callconv(.c) *Task {
     std.debug.assert(index < task_count);
     return @ptrFromInt(task_array_base + index * task_stack_size);
@@ -520,10 +512,9 @@ pub fn initTaskArray() void {
 
 fn idleTask() callconv(.c) void {
     while (true) {
-        std.log.info("Idling...", .{});
-        //asm volatile ("wfi");
+        std.log.info("Idle", .{});
+        asm volatile ("wfi");
     }
-    unreachable;
 }
 
 pub fn initIdleTask() void {
@@ -534,7 +525,7 @@ pub fn initIdleTask() void {
     context.* = .{
         .xpsr = 0x01000000,
         .pc = @intCast(@intFromPtr(&idleTask)),
-        .lr = 0xFFFF_FFFD,
+        .lr = @intCast(@intFromPtr(&_unreachable)),
         .r12 = 0,
         .r3 = 0,
         .r2 = 0,
@@ -546,6 +537,32 @@ pub fn initIdleTask() void {
         .id = .{ .index = 0, .generation = 0 },
         .state = .ready,
     };
-    current_task_id = idle_task.id;
+    current_task = idle_task;
     setProcessSP(idle_task_sp);
+}
+
+fn _unreachable() void {
+    unreachable;
+}
+
+pub fn pendSvHandler() callconv(.naked) void {
+    asm volatile (
+    // Save Context for current task
+        \\mrs r0, psp
+        \\stmdb r0!, {r4-r11}
+        \\ldr r1, [%[current_task]]
+        \\str r0, [r1]
+        // Do the context switch
+        \\ldr r1, [%[next_task]]
+        \\ldr r0, [r1]
+        \\str r1, [%[current_task]]
+        // Restore context
+        \\ldmia r0!, {r4-r11}
+        \\msr psp, r0
+        \\ldr lr, =0xFFFFFFFD
+        \\bx lr
+        :
+        : [current_task] "rw" (&current_task),
+          [next_task] "r" (&next_task),
+        : .{ .r0 = true, .r1 = true, .memory = true });
 }
