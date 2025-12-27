@@ -2,6 +2,7 @@ const std = @import("std");
 
 const microzig = @import("microzig");
 const peripherals = microzig.chip.peripherals;
+const hal = @import("hal");
 
 const debug = @import("debug.zig");
 
@@ -164,85 +165,11 @@ pub fn main() !void {
     std.log.info("SHPR2: 0x{x:0>8}", .{peripherals.SystemControl.SHPR2.raw});
     std.log.info("SHPR3: 0x{x:0>8}", .{peripherals.SystemControl.SHPR3.raw});
 
-    //// Enable counter 0 (and counter 1 as it's required in 32 bit mode)
-    //peripherals.MCLK.APBAMASK.modify(.{ .TC0_ = 1, .TC1_ = 1 });
-    //peripherals.GCLK.PCHCTRL[9].write(.{ .GEN = .GCLK0, .CHEN = 1, .WRTLOCK = 0 });
-    //while (peripherals.GCLK.PCHCTRL[9].read().CHEN == 0) {}
-    ////peripherals.TC0.COUNT32.INTENSET.write(.{ .OVF = 1, .ERR = 0, .MC0 = 0, .MC1 = 0 });
-    //microzig.cpu.interrupt.enable(.TC0_TC0);
-    //peripherals.TC0.COUNT32.CTRLA.write(.{
-    //    .SWRST = 0,
-    //    .ENABLE = 1,
-    //    .MODE = .COUNT32,
-    //    .PRESCSYNC = .GCLK,
-    //    .RUNSTDBY = 1,
-    //    .ONDEMAND = 0,
-    //    .PRESCALER = .DIV1,
-    //    .ALOCK = 0,
-    //    .CAPTEN0 = 0,
-    //    .CAPTEN1 = 0,
-    //    .COPEN0 = 0,
-    //    .COPEN1 = 0,
-    //    .CAPTMODE0 = .DEFAULT,
-    //    .CAPTMODE1 = .DEFAULT,
-    //});
-    //while (peripherals.TC0.COUNT32.SYNCBUSY.read().ENABLE != 0) {}
-
     microzig.chip.peripherals.SysTick.RVR.write(.{ .RELOAD = config.tick_period - 1 });
     microzig.chip.peripherals.SysTick.CVR.write(.{ .CURRENT = 0 });
     microzig.chip.peripherals.SysTick.CSR.modify(.{ .TICKINT = .VALUE_1, .ENABLE = .VALUE_1 });
 
-    //const base_ram_address = 0x0000_4000;
-    //const count = 16;
-
-    //for (0..count) |offset| {
-    //    const address = base_ram_address + offset * @sizeOf(u32);
-    //    const value = @as(*allowzero const u32, @ptrFromInt(address)).*;
-    //    const b1: u8 = @intCast((value & 0xFF) >> 0);
-    //    const b2: u8 = @intCast((value & 0xFF00) >> 8);
-    //    const b3: u8 = @intCast((value & 0xFF0000) >> 16);
-    //    const b4: u8 = @intCast((value & 0xFF000000) >> 24);
-    //    std.log.info("0x{x:0>8}: 0x{x:0>8} | {c}{c}{c}{c} |", .{
-    //        address,
-    //        value,
-    //        if (std.ascii.isPrint(b1)) b1 else '.',
-    //        if (std.ascii.isPrint(b2)) b2 else '.',
-    //        if (std.ascii.isPrint(b3)) b3 else '.',
-    //        if (std.ascii.isPrint(b4)) b4 else '.',
-    //    });
-    //}
-
-    //std.log.info("microzig_bss_end: 0x{x:0>8}", .{@intFromPtr(&microzig_bss_end)});
-    //const heap_start = getHeapStart();
-    //std.log.info("heap_start: 0x{x:0>8}", .{heap_start});
-    //const heap_size = 64 * 1024;
-    //const heap = b: {
-    //    const ptr: [*]u8 = @ptrFromInt(heap_start);
-    //    break :b ptr[0..heap_size];
-    //};
-    //@memset(heap, 0);
-    //var arena_state = std.heap.FixedBufferAllocator.init(heap);
-    //const arena = arena_state.allocator();
-
-    //const data = try arena.alloc(u8, 256);
-    //std.log.info("data: {d}", .{data});
-
-    os.initTaskArray();
-    os.initIdleTask();
-
-    const task1 = try Task.create(&task1Main);
-    std.log.info("task1 index: {}", .{task1.id.index});
-    const task2 = try Task.create(&task2Main);
-    std.log.info("task2 index: {}", .{task2.id.index});
-    //const task3 = try Task.create(&task3Main);
-    //std.log.info("task3 index: {}", .{task3.id.index});
-
-    //blocking_log = false;
-
-    os.schedule();
-    os.requestPendSv();
-
-    unreachable;
+    hang();
 }
 
 fn hang() void {

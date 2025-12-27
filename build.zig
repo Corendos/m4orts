@@ -34,6 +34,9 @@ pub fn build(b: *std.Build) !void {
                 .{ .tag = .flash, .offset = 0x00804000, .length = 512, .access = .rwx }, // NVM User Row
             },
         },
+        .hal = .{
+            .root_source_file = b.path("src/hal.zig"),
+        },
     };
 
     const firmware = mb.add_firmware(.{
