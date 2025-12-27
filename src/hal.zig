@@ -43,7 +43,6 @@ pub const Pin = struct {
     }
 
     pub fn setDirection(pin: Pin, direction: Direction) void {
-        @setRuntimeSafety(false);
         switch (direction) {
             .input => microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].DIRCLR.write_raw(@as(u32, 1) << pin.index),
             .output => microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].DIRSET.write_raw(@as(u32, 1) << pin.index),
@@ -51,7 +50,6 @@ pub const Pin = struct {
     }
 
     pub fn setState(pin: Pin, state: State) void {
-        @setRuntimeSafety(false);
         switch (state) {
             .high => microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].OUTSET.write_raw(@as(u32, 1) << pin.index),
             .low => microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].OUTCLR.write_raw(@as(u32, 1) << pin.index),
@@ -61,13 +59,12 @@ pub const Pin = struct {
     pub fn setAlternateFunction(pin: Pin, f: PeripheralFunction) void {
         microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].PINCFG[pin.index].modify(.{ .PMUXEN = 1 });
         const pmux_index = pin.index / 2;
-        const pmux = microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].PMUX[pmux_index];
-        const odd = pin.index % 2;
+        const pmux = &microzig.chip.peripherals.PORT.GROUP[@intFromEnum(pin.port)].PMUX[pmux_index];
+        const odd = pin.index % 2 == 1;
         if (odd) {
-            pmux.modify(.{ .PMUXO = @bitCast(f) });
+            pmux.modify(.{ .PMUXO = @as(microzig.chip.types.peripherals.PORT.PORT_PMUX__PMUXO, @enumFromInt(@intFromEnum(f))) });
         } else {
-            pmux.modify(.{ .PMUXE = @bitCast(f) });
+            pmux.modify(.{ .PMUXE = @as(microzig.chip.types.peripherals.PORT.PORT_PMUX__PMUXE, @enumFromInt(@intFromEnum(f))) });
         }
     }
 };
-

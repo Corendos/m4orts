@@ -142,7 +142,32 @@ fn configureClocks() void {
     }
 }
 
+pub fn microSleep(us: u32) void {
+    @setRuntimeSafety(false);
+    const i: u32 = us * 1000 / (std.time.ns_per_s / config.clock_frequency);
+    asm volatile (
+        \\0:
+        \\cbz r0, 1f
+        \\sub r0, r0, #1
+        \\b 0b
+        \\1:
+        :
+        : [cycle] "{r0}" (i),
+        : .{});
+}
+
 const FPCCR: *volatile microzig.mmio.Mmio(packed struct(u32) { raw: u32 }) = @ptrFromInt(0xE000EF34);
+
+fn loop() void {
+    while (true) {
+        debug.disableDebugLed();
+        @call(.never_inline, microSleep, .{100000});
+        //microSleep(100000);
+        debug.enableDebugLed();
+        @call(.never_inline, microSleep, .{100000});
+        //microSleep(100000);
+    }
+}
 
 pub fn main() !void {
     debug.configureDebugLed();
@@ -165,9 +190,11 @@ pub fn main() !void {
     std.log.info("SHPR2: 0x{x:0>8}", .{peripherals.SystemControl.SHPR2.raw});
     std.log.info("SHPR3: 0x{x:0>8}", .{peripherals.SystemControl.SHPR3.raw});
 
-    microzig.chip.peripherals.SysTick.RVR.write(.{ .RELOAD = config.tick_period - 1 });
-    microzig.chip.peripherals.SysTick.CVR.write(.{ .CURRENT = 0 });
-    microzig.chip.peripherals.SysTick.CSR.modify(.{ .TICKINT = .VALUE_1, .ENABLE = .VALUE_1 });
+    @call(.never_inline, loop, .{});
+
+    //microzig.chip.peripherals.SysTick.RVR.write(.{ .RELOAD = config.tick_period - 1 });
+    //microzig.chip.peripherals.SysTick.CVR.write(.{ .CURRENT = 0 });
+    //microzig.chip.peripherals.SysTick.CSR.modify(.{ .TICKINT = .VALUE_1, .ENABLE = .VALUE_1 });
 
     hang();
 }
