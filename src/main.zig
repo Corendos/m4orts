@@ -2,7 +2,7 @@ const std = @import("std");
 
 const microzig = @import("microzig");
 const peripherals = microzig.chip.peripherals;
-const hal = @import("hal");
+const hal = @import("hal.zig");
 
 const debug = @import("debug.zig");
 
@@ -123,8 +123,6 @@ fn configureClocks() void {
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSYNCBUSY.read().ENABLE != 0) {}
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSTATUS.read().CLKRDY == 0) {}
 
-    //while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSTATUS.read().LOCK != 1) {}
-
     // Configure GCLK2 to run at 48MHz to source UART
     microzig.chip.peripherals.GCLK.GENCTRL[2].modify(.{ .SRC = .DFLL, .GENEN = 1 });
     while (true) {
@@ -142,32 +140,7 @@ fn configureClocks() void {
     }
 }
 
-pub fn microSleep(us: u32) void {
-    @setRuntimeSafety(false);
-    const i: u32 = us * 1000 / (std.time.ns_per_s / config.clock_frequency);
-    asm volatile (
-        \\0:
-        \\cbz r0, 1f
-        \\sub r0, r0, #1
-        \\b 0b
-        \\1:
-        :
-        : [cycle] "{r0}" (i),
-        : .{});
-}
-
 const FPCCR: *volatile microzig.mmio.Mmio(packed struct(u32) { raw: u32 }) = @ptrFromInt(0xE000EF34);
-
-fn loop() void {
-    while (true) {
-        debug.disableDebugLed();
-        @call(.never_inline, microSleep, .{100000});
-        //microSleep(100000);
-        debug.enableDebugLed();
-        @call(.never_inline, microSleep, .{100000});
-        //microSleep(100000);
-    }
-}
 
 pub fn main() !void {
     debug.configureDebugLed();
@@ -190,11 +163,15 @@ pub fn main() !void {
     std.log.info("SHPR2: 0x{x:0>8}", .{peripherals.SystemControl.SHPR2.raw});
     std.log.info("SHPR3: 0x{x:0>8}", .{peripherals.SystemControl.SHPR3.raw});
 
-    @call(.never_inline, loop, .{});
-
     //microzig.chip.peripherals.SysTick.RVR.write(.{ .RELOAD = config.tick_period - 1 });
     //microzig.chip.peripherals.SysTick.CVR.write(.{ .CURRENT = 0 });
     //microzig.chip.peripherals.SysTick.CSR.modify(.{ .TICKINT = .VALUE_1, .ENABLE = .VALUE_1 });
+
+    const spi = hal.Spi.init();
+    const lcd = hal.Lcd.init(spi, hal.Pin.init(.a, 20));
+
+    lcd.send(.{ .software_reset = {} });
+    lcd.send(.{ .memory_write = .{ .data = &.{[3]u8{ 0b11111100, 0b11111100, 0b11111100 }} } });
 
     hang();
 }

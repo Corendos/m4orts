@@ -2,6 +2,7 @@ const std = @import("std");
 
 const microzig = @import("microzig");
 const os = @import("os.zig");
+const hal = @import("hal.zig");
 
 const Uart = @This();
 
@@ -206,8 +207,8 @@ pub fn configure() void {
     // PC25 is SERCOM0/PAD3
     microzig.chip.peripherals.MCLK.APBAMASK.modify(.{ .SERCOM0_ = 1 });
 
-    microzig.hal.Pin.init(.b, 24).setAlternateFunction(.c);
-    microzig.hal.Pin.init(.b, 25).setAlternateFunction(.c);
+    hal.Pin.init(.b, 24).setAlternateFunction(.c);
+    hal.Pin.init(.b, 25).setAlternateFunction(.c);
     microzig.chip.peripherals.SERCOM0.USART_INT.CTRLA.modify(.{
         .MODE = .USART_INT_CLK,
         .CMODE = .ASYNC,
