@@ -112,7 +112,7 @@ fn configureClocks() void {
         .DCOEN = 0,
         .DIV = 0,
     });
-    microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLRATIO.write(.{ .LDR = 120, .LDRFRAC = 0 });
+    microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLRATIO.write(.{ .LDR = 200, .LDRFRAC = 0 });
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSYNCBUSY.read().DPLLRATIO != 0) {}
 
     microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLCTRLA.write(.{
@@ -138,6 +138,20 @@ fn configureClocks() void {
         const value = microzig.chip.peripherals.GCLK.SYNCBUSY.read().GENCTRL;
         if (@intFromEnum(value) & @intFromEnum(microzig.chip.types.peripherals.GCLK.GCLK_SYNCBUSY__GENCTRL.GCLK0) == 0) break;
     }
+
+    debug.enableDebugLed();
+
+    microzig.chip.peripherals.GCLK.GENCTRL[3].modify(.{
+        .SRC = .DPLL0,
+        .GENEN = 1,
+        .DIVSEL = .DIV1,
+        .DIV = 1,
+    });
+    while (true) {
+        const value = microzig.chip.peripherals.GCLK.SYNCBUSY.read().GENCTRL;
+        if (@intFromEnum(value) & @intFromEnum(microzig.chip.types.peripherals.GCLK.GCLK_SYNCBUSY__GENCTRL.GCLK3) == 0) break;
+    }
+    debug.disableDebugLed();
 }
 
 const FPCCR: *volatile microzig.mmio.Mmio(packed struct(u32) { raw: u32 }) = @ptrFromInt(0xE000EF34);
@@ -147,6 +161,13 @@ pub fn main() !void {
     enableFpu();
     configureClocks();
     uart.configure();
+
+    const spi = hal.Spi.init();
+    const lcd = hal.Lcd.init(
+        spi,
+        hal.Pin.init(.a, 18),
+        hal.Pin.init(.a, 20),
+    );
 
     std.log.info("FPCCR: 0x{x:0>8}", .{FPCCR.read().raw});
     const control = asm volatile ("mrs %[result], CONTROL"
@@ -167,11 +188,24 @@ pub fn main() !void {
     //microzig.chip.peripherals.SysTick.CVR.write(.{ .CURRENT = 0 });
     //microzig.chip.peripherals.SysTick.CSR.modify(.{ .TICKINT = .VALUE_1, .ENABLE = .VALUE_1 });
 
-    const spi = hal.Spi.init();
-    const lcd = hal.Lcd.init(spi, hal.Pin.init(.a, 20));
-
+    std.log.info("Sending software reset", .{});
     lcd.send(.{ .software_reset = {} });
-    lcd.send(.{ .memory_write = .{ .data = &.{[3]u8{ 0b11111100, 0b11111100, 0b11111100 }} } });
+    lcd.send(.{ .sleep_out = {} });
+    lcd.send(.{ .display_on = {} });
+    lcd.send(.{ .memory_access_control = .{ .bgr = 0, .mh = 1 } });
+    lcd.send(.{ .pixel_format_set = .@"16bit" });
+    lcd.send(.{ .frame_rate_control_normal = .{ .rtna = .@"100Hz", .diva = .@"fosc/2" } });
+    std.log.info("Software reset sent", .{});
+    const red: u16 = 0b00000_000000_11111;
+    const blue: u16 = 0b11111_000000_00000;
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        if (i % 2 == 0) {
+            lcd.send(.{ .memory_write = .{ .data = &.{&.{ red, red, red, red }}, .splat = 320 * 240 / 4 } });
+        } else {
+            lcd.send(.{ .memory_write = .{ .data = &.{&.{ blue, blue, blue, blue }}, .splat = 320 * 240 / 4 } });
+        }
+    }
 
     hang();
 }
