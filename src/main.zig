@@ -160,6 +160,7 @@ pub fn main() !void {
     debug.configureDebugLed();
     enableFpu();
     configureClocks();
+    Dma.init();
     uart.configure();
 
     const spi = hal.Spi.init();
@@ -197,15 +198,36 @@ pub fn main() !void {
     lcd.send(.{ .frame_rate_control_normal = .{ .rtna = .@"100Hz", .diva = .@"fosc/2" } });
     std.log.info("Software reset sent", .{});
     const red: u16 = 0b00000_000000_11111;
-    const blue: u16 = 0b11111_000000_00000;
-    var i: u32 = 0;
-    while (true) : (i += 1) {
-        if (i % 2 == 0) {
-            lcd.send(.{ .memory_write = .{ .data = &.{&.{ red, red, red, red }}, .splat = 320 * 240 / 4 } });
-        } else {
-            lcd.send(.{ .memory_write = .{ .data = &.{&.{ blue, blue, blue, blue }}, .splat = 320 * 240 / 4 } });
-        }
-    }
+    //const blue: u16 = 0b11111_000000_00000;
+    //var i: u32 = 0;
+    //while (true) : (i += 1) {
+    //    if (i % 2 == 0) {
+    //        lcd.send(.{ .memory_write = .{ .data = &.{&.{ red, red, red, red }}, .splat = 320 * 240 / 4 } });
+    //    } else {
+    //        lcd.send(.{ .memory_write = .{ .data = &.{&.{ blue, blue, blue, blue }}, .splat = 320 * 240 / 4 } });
+    //    }
+    //}
+
+    var line_data: [240]u16 = undefined;
+    for (line_data[0..]) |*d| d.* = red;
+    dma_descriptors[0] = .{
+        .BTCTRL = .{
+            .VALID = 1,
+            .EVOSEL = .DISABLE,
+            .BLOCKACT = .NOACT,
+            .BEATSIZE = .BYTE,
+            .SRCINC = 1,
+            .DSTINC = 0,
+            .STEPSEL = .DST,
+            .STEPSIZE = .X1,
+        },
+        .BTCNT = line_data.len * 2,
+        .SRCADDR = @intCast(@intFromPtr(&line_data)),
+        .DSTADDR = @intCast(@intFromPtr(microzig.chip.peripherals.SERCOM1.SPIM.DATA)),
+    };
+    microzig.chip.peripherals.DMAC.CHANNEL[0].CHCTRLA.write(.{
+        .SWRST = 0,
+    });
 
     hang();
 }
@@ -216,3 +238,17 @@ fn hang() void {
         asm volatile ("" ::: .{ .memory = true });
     }
 }
+
+var dma_descriptors: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR = undefined;
+var dma_descriptors_writeback: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR = undefined;
+
+pub const Dma = struct {
+    pub fn init() void {
+        for (dma_descriptors[0..]) |*descriptor| {
+            descriptor.* = std.mem.zeroes(microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR);
+        }
+        microzig.chip.peripherals.DMAC.BASEADDR.write_raw(@intCast(@intFromPtr(&dma_descriptors)));
+        microzig.chip.peripherals.DMAC.WRBADDR.write_raw(@intCast(@intFromPtr(&dma_descriptors_writeback)));
+        microzig.chip.peripherals.DMAC.CTRL.write(.{ .SWRST = 0, .DMAENABLE = 1, .LVLEN0 = 1, .LVLEN1 = 1, .LVLEN2 = 1, .LVLEN3 = 1 });
+    }
+};

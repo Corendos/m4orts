@@ -225,21 +225,29 @@ pub const Lcd = struct {
         frame_rate_control_normal: FrameRateControl,
     };
 
+    pub fn sendCmd(self: Lcd, kind: CommandKind) void {
+        // CS must be low when calling that
+        // DC must be low when calling that
+        self.spi.send(@intFromEnum(kind));
+    }
+
     pub fn send(self: Lcd, command: Command) void {
         self.cs_pin.setState(.low);
         defer self.cs_pin.setState(.high);
         self.dc_pin.setState(.low);
+
+        self.sendCmd(command);
+
         switch (command) {
             .software_reset => {
-                self.spi.send(@intFromEnum(CommandKind.software_reset));
+                self.spi.wait();
                 debug.microSleep(5000);
             },
             .sleep_out => {
-                self.spi.send(@intFromEnum(CommandKind.sleep_out));
+                self.spi.wait();
                 debug.microSleep(5000);
             },
             .memory_write => |v| {
-                self.spi.send(@intFromEnum(CommandKind.memory_write));
                 self.spi.wait();
                 self.dc_pin.setState(.high);
                 defer self.dc_pin.setState(.low);
@@ -257,7 +265,6 @@ pub const Lcd = struct {
                 self.spi.wait();
             },
             .memory_access_control => |v| {
-                self.spi.send(@intFromEnum(CommandKind.memory_access_control));
                 self.spi.wait();
                 self.dc_pin.setState(.high);
                 defer self.dc_pin.setState(.low);
@@ -266,7 +273,6 @@ pub const Lcd = struct {
                 self.spi.wait();
             },
             .pixel_format_set => |v| {
-                self.spi.send(@intFromEnum(CommandKind.pixel_format_set));
                 self.spi.wait();
                 self.dc_pin.setState(.high);
                 defer self.dc_pin.setState(.low);
@@ -275,7 +281,6 @@ pub const Lcd = struct {
                 self.spi.wait();
             },
             .frame_rate_control_normal => |v| {
-                self.spi.send(@intFromEnum(CommandKind.frame_rate_control_normal));
                 self.spi.wait();
                 self.dc_pin.setState(.high);
                 defer self.dc_pin.setState(.low);
@@ -285,8 +290,7 @@ pub const Lcd = struct {
                 self.spi.send(raw_bytes[0]);
                 self.spi.wait();
             },
-            inline else => |_, tag| {
-                self.spi.send(@intFromEnum(tag));
+            else => {
                 self.spi.wait();
             },
         }
