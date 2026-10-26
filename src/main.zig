@@ -112,7 +112,7 @@ fn configureClocks() void {
         .DCOEN = 0,
         .DIV = 0,
     });
-    microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLRATIO.write(.{ .LDR = 200, .LDRFRAC = 0 });
+    microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLRATIO.write(.{ .LDR = 120, .LDRFRAC = 0 });
     while (microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLSYNCBUSY.read().DPLLRATIO != 0) {}
 
     microzig.chip.peripherals.OSCCTRL.DPLL[0].DPLLCTRLA.write(.{
@@ -151,6 +151,17 @@ fn configureClocks() void {
         const value = microzig.chip.peripherals.GCLK.SYNCBUSY.read().GENCTRL;
         if (@intFromEnum(value) & @intFromEnum(microzig.chip.types.peripherals.GCLK.GCLK_SYNCBUSY__GENCTRL.GCLK3) == 0) break;
     }
+
+    microzig.chip.peripherals.GCLK.GENCTRL[4].modify(.{
+        .SRC = .OSCULP32K,
+        .GENEN = 1,
+        .DIVSEL = .DIV2,
+        .DIV = 8,
+    });
+    while (true) {
+        const value = microzig.chip.peripherals.GCLK.SYNCBUSY.read().GENCTRL;
+        if (@intFromEnum(value) & @intFromEnum(microzig.chip.types.peripherals.GCLK.GCLK_SYNCBUSY__GENCTRL.GCLK4) == 0) break;
+    }
     debug.disableDebugLed();
 }
 
@@ -160,8 +171,8 @@ pub fn main() !void {
     debug.configureDebugLed();
     enableFpu();
     configureClocks();
-    Dma.init();
     uart.configure();
+    Dma.init();
 
     const spi = hal.Spi.init();
     const lcd = hal.Lcd.init(
@@ -197,8 +208,8 @@ pub fn main() !void {
     lcd.send(.{ .pixel_format_set = .@"16bit" });
     lcd.send(.{ .frame_rate_control_normal = .{ .rtna = .@"100Hz", .diva = .@"fosc/2" } });
     std.log.info("Software reset sent", .{});
-    const red: u16 = 0b00000_000000_11111;
-    //const blue: u16 = 0b11111_000000_00000;
+    const red: u16 = 0b00011111_00000000;
+    const blue: u16 = 0b00000_000111_11000;
     //var i: u32 = 0;
     //while (true) : (i += 1) {
     //    if (i % 2 == 0) {
@@ -208,10 +219,22 @@ pub fn main() !void {
     //    }
     //}
 
-    var line_data: [240]u16 = undefined;
-    for (line_data[0..]) |*d| d.* = red;
-    dma_descriptors[0] = .{
-        .BTCTRL = .{
+    var line_data_red: [240 * 80]u16 = undefined;
+    for (line_data_red[0..]) |*d| d.* = red;
+    var line_data_blue: [240 * 80]u16 = undefined;
+    for (line_data_blue[0..]) |*d| d.* = blue;
+
+    var i: u32 = 0;
+    while (true) : (i += 1) {
+        lcd.cs_pin.setState(.low);
+        defer lcd.cs_pin.setState(.high);
+
+        lcd.sendCmd(.memory_write);
+        lcd.spi.wait();
+        lcd.dc_pin.setState(.high);
+        defer lcd.dc_pin.setState(.low);
+
+        dma_descriptors[0].BTCTRL.write(.{
             .VALID = 1,
             .EVOSEL = .DISABLE,
             .BLOCKACT = .NOACT,
@@ -220,15 +243,35 @@ pub fn main() !void {
             .DSTINC = 0,
             .STEPSEL = .DST,
             .STEPSIZE = .X1,
-        },
-        .BTCNT = line_data.len * 2,
-        .SRCADDR = @intCast(@intFromPtr(&line_data)),
-        .DSTADDR = @intCast(@intFromPtr(microzig.chip.peripherals.SERCOM1.SPIM.DATA)),
-    };
-    microzig.chip.peripherals.DMAC.CHANNEL[0].CHCTRLA.write(.{
-        .SWRST = 0,
-    });
+        });
+        const btcnt = line_data_red.len * 2;
+        dma_descriptors[0].BTCNT.write(.{ .BTCNT = btcnt });
+        if (i % 2 == 0) {
+            dma_descriptors[0].SRCADDR.write_raw(@intCast(@intFromPtr(&line_data_red) + btcnt));
+        } else {
+            dma_descriptors[0].SRCADDR.write_raw(@intCast(@intFromPtr(&line_data_blue) + btcnt));
+        }
+        dma_descriptors[0].DSTADDR.write_raw(@intCast(@intFromPtr(&microzig.chip.peripherals.SERCOM1.SPIM.DATA)));
 
+        for (0..4) |_| {
+            microzig.chip.peripherals.DMAC.CHANNEL[0].CHINTENSET.write(.{ .TERR = 0, .TCMPL = 1, .SUSP = 0 });
+            microzig.chip.peripherals.DMAC.CHANNEL[0].CHCTRLA.write(.{
+                .SWRST = 0,
+                .ENABLE = 0,
+                .RUNSTDBY = 0,
+                .TRIGSRC = @enumFromInt(0x07),
+                .TRIGACT = .BURST,
+                .BURSTLEN = .SINGLE,
+                .THRESHOLD = .@"1BEAT",
+            });
+            microzig.chip.peripherals.DMAC.CHANNEL[0].CHCTRLA.modify_one("ENABLE", 1);
+
+            while (microzig.chip.peripherals.DMAC.CHANNEL[0].CHINTFLAG.read().TCMPL == 0) {}
+            microzig.chip.peripherals.DMAC.CHANNEL[0].CHINTFLAG.write(.{ .TCMPL = 1, .SUSP = 0, .TERR = 0 });
+        }
+        while (microzig.chip.peripherals.SERCOM1.SPIM.INTFLAG.read().TXC == 0) {}
+    }
+    std.log.info("Done !", .{});
     hang();
 }
 
@@ -239,8 +282,8 @@ fn hang() void {
     }
 }
 
-var dma_descriptors: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR = undefined;
-var dma_descriptors_writeback: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR = undefined;
+var dma_descriptors: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR align(8) = undefined;
+var dma_descriptors_writeback: [32]microzig.chip.types.peripherals.DMAC.DMAC_DESCRIPTOR align(8) = undefined;
 
 pub const Dma = struct {
     pub fn init() void {
@@ -250,5 +293,9 @@ pub const Dma = struct {
         microzig.chip.peripherals.DMAC.BASEADDR.write_raw(@intCast(@intFromPtr(&dma_descriptors)));
         microzig.chip.peripherals.DMAC.WRBADDR.write_raw(@intCast(@intFromPtr(&dma_descriptors_writeback)));
         microzig.chip.peripherals.DMAC.CTRL.write(.{ .SWRST = 0, .DMAENABLE = 1, .LVLEN0 = 1, .LVLEN1 = 1, .LVLEN2 = 1, .LVLEN3 = 1 });
+
+        std.log.info("dma BASEADDR: 0x{x:0>8}", .{microzig.chip.peripherals.DMAC.BASEADDR.read().BASEADDR});
+        std.log.info("dma WRBADDR: 0x{x:0>8}", .{microzig.chip.peripherals.DMAC.WRBADDR.read().WRBADDR});
+        std.log.info("dma CTRL: {any}", .{microzig.chip.peripherals.DMAC.CTRL.read()});
     }
 };

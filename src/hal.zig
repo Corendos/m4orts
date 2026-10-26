@@ -72,10 +72,10 @@ pub const Pin = struct {
 
 pub const Spi = struct {
     pub fn init() Spi {
-        // PA16: PAD0 -> MOSI
-        // PA17: PAD1 -> SCK
-        // PA18: PAD2 -> SS
-        // PA19: PAD3 -> MISO
+        // PA16: PAD0 -> MOSI -> 37
+        // PA17: PAD1 -> SCK -> 36
+        // PA18: PAD2 -> SS -> 35
+        // PA19: PAD3 -> MISO -> 34
         // DOPO = 0x0, DIPO = 0x3
         // Alternate function C on pins
         // Activate CLK_SERCOM1_A
@@ -85,8 +85,11 @@ pub const Spi = struct {
         Pin.init(.a, 16).setAlternateFunction(.c);
         Pin.init(.a, 17).setAlternateFunction(.c);
 
+        const slow = false;
+        const source, const baud = if (slow) .{ .GCLK4, 3 } else .{ .GCLK3, 1 };
+
         // Use GCLK2 as source
-        microzig.chip.peripherals.GCLK.PCHCTRL[8].modify(.{ .CHEN = 1, .GEN = .GCLK3 });
+        microzig.chip.peripherals.GCLK.PCHCTRL[8].modify(.{ .CHEN = 1, .GEN = source });
         while (microzig.chip.peripherals.GCLK.PCHCTRL[8].read().CHEN != 1) {}
 
         // 1. Set CTRLA.MODE to Host
@@ -113,7 +116,7 @@ pub const Spi = struct {
         });
 
         microzig.chip.peripherals.SERCOM1.SPIM.BAUD.write(.{
-            .BAUD = 3,
+            .BAUD = baud,
         });
         microzig.chip.peripherals.SERCOM1.SPIM.CTRLA.modify_one("ENABLE", 1);
         while (microzig.chip.peripherals.SERCOM1.SPIM.SYNCBUSY.read().ENABLE != 1) {}
