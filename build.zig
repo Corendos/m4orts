@@ -45,20 +45,14 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
         .root_source_file = b.path("src/main.zig"),
     });
-    const install_firmware_step = mb.add_install_firmware(firmware, .{ .format = .{ .uf2 = .SAMD51 } });
 
     mb.install_firmware(firmware, .{});
+    mb.install_firmware(firmware, .{ .format = .{ .uf2 = .{ .family_id = .SAMD51 } } });
 
-    //const install_uf2_step = mb.add_install_firmware(firmware, .{ .format = .{ .uf2 = .SAMD51 } });
-
-    const cp_artifact_step = b.addSystemCommand(&.{
-        "cp",
-        b.getInstallPath(install_firmware_step.dir, install_firmware_step.dest_rel_path),
-        "/media/corendos/GCM4BOOT/",
-    });
-    cp_artifact_step.step.dependOn(&install_firmware_step.step);
+    const cp_artifact_step = b.addSystemCommand(&.{"cp"});
+    cp_artifact_step.addFileArg2(firmware.get_emitted_bin(.{ .uf2 = .{ .family_id = .SAMD51 } }), .{});
+    cp_artifact_step.addArg("/media/corendos/GCM4BOOT/");
 
     const upload_step = b.step("upload", "Upload artifact to the board");
     upload_step.dependOn(&cp_artifact_step.step);
-    upload_step.dependOn(b.getInstallStep());
 }
