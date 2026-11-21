@@ -55,4 +55,7 @@ pub fn build(b: *std.Build) !void {
 
     const upload_step = b.step("upload", "Upload artifact to the board");
     upload_step.dependOn(&cp_artifact_step.step);
+
+    const check_step = b.step("check", "Check if the firmware compiles");
+    check_step.dependOn(&firmware.exe.step);
 }
