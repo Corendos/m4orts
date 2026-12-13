@@ -36,12 +36,10 @@ fn defaultHandler() callconv(.c) void {
 pub fn main() !void {
     debug.configureDebugLed();
     idle_task = .create(idleTask, &idle_stack, 0);
-    const task_low: Task = .create(lowTask, &stacks[task_count], 1);
-    addTask(task_low);
-    const task_med: Task = .create(mediumTask, &stacks[task_count], 5);
-    addTask(task_med);
-    const task_high: Task = .create(highTask, &stacks[task_count], 10);
-    addTask(task_high);
+    const waiter_task: Task = .create(waiterTask, &stacks[task_count], 1);
+    addTask(waiter_task);
+    const signaler_task: Task = .create(signalerTask, &stacks[task_count], 1);
+    addTask(signaler_task);
     start();
 }
 
@@ -56,7 +54,7 @@ const Task = struct {
         ready,
         running,
         sleeping: u32,
-        blocked,
+        blocked: ?u32,
     };
 
     pub fn create(entry: TaskEntry, stack: []align(8) u32, priority: u8) Task {
@@ -272,12 +270,23 @@ fn pendSvHandler() callconv(.naked) void {
 }
 
 fn sysTickHandler() callconv(.c) void {
+    const prev = enterCritical();
+    defer exitCritical(prev);
+
     for (tasks[0..task_count]) |*task| {
         switch (task.state) {
-            .sleeping => |*s| {
-                s.* -= 1;
-                if (s.* == 0) {
+            .sleeping => |*countdown| {
+                countdown.* -= 1;
+                if (countdown.* == 0) {
                     task.state = .ready;
+                }
+            },
+            .blocked => |*maybe_countdown| {
+                if (maybe_countdown.*) |*countdown| {
+                    countdown.* -= 1;
+                    if (countdown.* == 0) {
+                        task.state = .ready;
+                    }
                 }
             },
             else => {},
@@ -308,38 +317,27 @@ fn readRegister(comptime register: []const u8) u32 {
     );
 }
 
-var mutex: Mutex = .{};
-var high_finished: bool = false;
-var med_counter: u32 = 0;
-var med_at_high: u32 = 0;
+var sem: Semaphore = .{ .count = 0 };
 
-fn lowTask() noreturn {
-    mutex.lock();
-    for (0..1_000_000) |_| {
+fn waiterTask() noreturn {
+    const r1 = sem.waitTimeout(20);
+    _ = r1; // autofix
+    const r2 = sem.waitTimeout(100);
+    _ = r2; // autofix
+    const r3 = sem.tryWait();
+    _ = r3; // autofix
+    const done = true;
+    _ = done; // autofix
+    while (true) {
         asm volatile ("nop");
     }
-    mutex.unlock();
-    while (true) {
-        sleep(1_000_000);
-    }
 }
 
-fn mediumTask() noreturn {
-    sleep(20);
-    const ptr: *volatile u32 = &med_counter;
+fn signalerTask() noreturn {
+    sleep(50);
+    sem.signal();
     while (true) {
-        ptr.* += 1;
-    }
-}
-
-fn highTask() noreturn {
-    sleep(10);
-    mutex.lock();
-    med_at_high = med_counter;
-    high_finished = true;
-    mutex.unlock();
-    while (true) {
-        sleep(1_000_000);
+        asm volatile ("nop");
     }
 }
 
@@ -398,7 +396,7 @@ pub const Mutex = struct {
             // If someone is currently owning the mutex, we put ourselves in the waitlist
             // and mark ourselves blocked
             self.waiting.set(cti);
-            tasks[cti].state = .blocked;
+            tasks[cti].state = .{ .blocked = null };
 
             // If the task currently owning the mutex has a lower priority, temporarily boost
             // its priority to avoid priority inversion.
@@ -490,8 +488,37 @@ pub const Semaphore = struct {
             return;
         } else {
             self.waiting.set(current_task_index.?);
-            tasks[current_task_index.?].state = .blocked;
+            tasks[current_task_index.?].state = .{ .blocked = null };
             yield();
+        }
+    }
+
+    pub fn waitTimeout(self: *Semaphore, timeout: u32) bool {
+        if (timeout == 0) return self.tryWait();
+        const prev = enterCritical();
+
+        if (self.count > 0) {
+            defer exitCritical(prev);
+            self.count -= 1;
+            return true;
+        } else {
+            self.waiting.set(current_task_index.?);
+            tasks[current_task_index.?].state = .{ .blocked = timeout };
+            yield();
+            // This is required so that we can actually yield
+            exitCritical(prev);
+
+            // We need to reacquire the critical section here
+            const prev2 = enterCritical();
+            defer exitCritical(prev2);
+            const success = if (self.waiting.isSet(current_task_index.?)) b: {
+                // If we are still waiting when we wake, it means we timed out
+                // We clear ourselves from waiting
+                self.waiting.unset(current_task_index.?);
+                break :b false;
+            } else true;
+
+            return success;
         }
     }
 
