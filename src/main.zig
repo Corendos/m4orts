@@ -21,10 +21,6 @@ comptime {
     _ = microzig.export_startup();
 }
 
-fn enableFpu() void {
-    microzig.chip.peripherals.SystemControl.CPACR.modify(.{ .CP10 = .FULL, .CP11 = .FULL });
-}
-
 fn receiveHandler() callconv(.c) void {
     microzig.chip.peripherals.SERCOM0.USART_INT.INTENCLR.write_raw(0b0000_0100);
 }
@@ -34,12 +30,15 @@ fn defaultHandler() callconv(.c) void {
 }
 
 pub fn main() !void {
+    enableFpu();
     debug.configureDebugLed();
     idle_task = .create(idleTask, &idle_stack, 0);
-    const waiter_task: Task = .create(waiterTask, &stacks[task_count], 1);
-    addTask(waiter_task);
-    const signaler_task: Task = .create(signalerTask, &stacks[task_count], 1);
-    addTask(signaler_task);
+    const task_a: Task = .create(taskA, &stacks[task_count], 1);
+    addTask(task_a);
+    const task_b: Task = .create(taskB, &stacks[task_count], 1);
+    addTask(task_b);
+    const task_c: Task = .create(taskC, &stacks[task_count], 1);
+    addTask(task_c);
     start();
 }
 
@@ -80,6 +79,7 @@ const Task = struct {
                 .r9 = 0,
                 .r10 = 0,
                 .r11 = 0,
+                .lr = 0xffff_fffd,
             },
             .hardware = .{
                 .r0 = 0, // Task argument
@@ -87,7 +87,7 @@ const Task = struct {
                 .r2 = 0,
                 .r3 = 0,
                 .r12 = 0,
-                .lr = 0, // Task exit handler
+                .lr = 0,
                 .pc = @intFromPtr(entry) & ~@as(u32, 1),
                 .xpsr = initial_xpsr,
             },
@@ -130,7 +130,7 @@ var idle_task: Task = undefined;
 var idle_stack: [64]u32 align(8) = undefined;
 
 comptime {
-    if (@sizeOf(Context) != 64) {
+    if (@sizeOf(Context) != 68) {
         @compileError("Invalid context size");
     }
 
@@ -152,6 +152,7 @@ const Context = extern struct {
         r9: u32,
         r10: u32,
         r11: u32,
+        lr: u32,
     };
     pub const HardwareFrame = extern struct {
         r0: u32,
@@ -248,10 +249,9 @@ fn svcCallHandler() callconv(.naked) void {
         \\ldr r1, =0xE000ED08
         \\ldr r1, [r1]
         \\ldr r1, [r1]
-        \\ldmia r0!, {r4-r11}
+        \\ldmia r0!, {r4-r11,lr}
         \\msr psp, r0
         \\msr msp, r1
-        \\ldr lr, =0xfffffffd
         \\bx lr
     );
 }
@@ -259,11 +259,15 @@ fn svcCallHandler() callconv(.naked) void {
 fn pendSvHandler() callconv(.naked) void {
     asm volatile (
         \\mrs r0, psp
-        \\stmdb r0!, {r4-r11}
-        \\push {r1, lr}
+        \\tst lr, #0x10
+        \\it eq
+        \\vstmdbeq r0!, {s16-s31}
+        \\stmdb r0!, {r4-r11,lr}
         \\bl schedule
-        \\pop {r1, lr}
-        \\ldmia r0!, {r4-r11}
+        \\ldmia r0!, {r4-r11,lr}
+        \\tst lr, #0x10
+        \\it eq
+        \\vldmiaeq r0!, {s16-s31}
         \\msr psp, r0
         \\bx lr
     );
@@ -317,27 +321,89 @@ fn readRegister(comptime register: []const u8) u32 {
     );
 }
 
-var sem: Semaphore = .{ .count = 0 };
+const task_a_sentinels: [16]f32 = .{
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    0.10,
+    0.11,
+    0.12,
+    0.13,
+    0.14,
+    0.15,
+    0.16,
+};
 
-fn waiterTask() noreturn {
-    const r1 = sem.waitTimeout(20);
-    _ = r1; // autofix
-    const r2 = sem.waitTimeout(100);
-    _ = r2; // autofix
-    const r3 = sem.tryWait();
-    _ = r3; // autofix
-    const done = true;
-    _ = done; // autofix
+fn taskA() noreturn {
+    var actual: [16]f32 = undefined;
+    asm volatile (
+        \\vldmia %[src], {s16-s31}
+        :
+        : [src] "r" (&task_a_sentinels),
+        : .{ .memory = true });
+    yield();
+    asm volatile (
+        \\vstmia %[dst], {s16-s31}
+        :
+        : [dst] "r" (&actual),
+        : .{ .memory = true });
+    if (!std.mem.eql(f32, &task_a_sentinels, &actual)) @panic("FPU Task A corrupted");
     while (true) {
         asm volatile ("nop");
     }
 }
 
-fn signalerTask() noreturn {
-    sleep(50);
-    sem.signal();
+const task_b_sentinels: [16]f32 = .{
+    1.1,
+    1.2,
+    1.3,
+    1.4,
+    1.5,
+    1.6,
+    1.7,
+    1.8,
+    1.9,
+    1.10,
+    1.11,
+    1.12,
+    1.13,
+    1.14,
+    1.15,
+    1.16,
+};
+
+fn taskB() noreturn {
+    var actual: [16]f32 = undefined;
+    asm volatile (
+        \\vldmia %[src], {s16-s31}
+        :
+        : [src] "r" (&task_b_sentinels),
+        : .{ .memory = true });
+    yield();
+    asm volatile (
+        \\vstmia %[dst], {s16-s31}
+        :
+        : [dst] "r" (&actual),
+        : .{ .memory = true });
+    if (!std.mem.eql(f32, &task_b_sentinels, &actual)) @panic("FPU Task B corrupted");
     while (true) {
         asm volatile ("nop");
+    }
+}
+
+fn taskC() noreturn {
+    var int_counter: u32 = 0;
+    const ptr: *volatile u32 = &int_counter;
+    while (true) {
+        const value = ptr.*;
+        yield();
+        ptr.* = value +% 1;
     }
 }
 
@@ -614,4 +680,12 @@ fn popHighestPriorityWaiter(waiting: *std.bit_set.Static(max_tasks)) ?usize {
     }
 
     return index;
+}
+
+fn enableFpu() void {
+    microzig.chip.peripherals.SystemControl.CPACR.modify(.{ .CP10 = .FULL, .CP11 = .FULL });
+    asm volatile (
+        \\dsb
+        \\isb
+    );
 }
