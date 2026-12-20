@@ -46,7 +46,8 @@ const Task = struct {
     state: State,
     priority: u8 = 0,
     base_priority: u8 = 0,
-    owned_mutex: ?*Mutex = null,
+
+    owned_mutex: std.SinglyLinkedList = .{},
 
     pub const State = union(enum) {
         ready,
@@ -105,12 +106,13 @@ const Task = struct {
     fn effectivePriority(self: *const Task) u8 {
         var max_priority: u8 = self.base_priority;
 
-        var owned_mutex: ?*Mutex = self.owned_mutex;
-        while (owned_mutex != null) {
-            if (owned_mutex.?.highestWaitingPriority()) |priority| {
+        var current: ?*std.SinglyLinkedList.Node = self.owned_mutex.first;
+        while (current != null) {
+            const current_mutex: *const Mutex = @fieldParentPtr("owned_node", current.?);
+            if (current_mutex.highestWaitingPriority()) |priority| {
                 max_priority = @max(max_priority, priority);
             }
-            owned_mutex = owned_mutex.?.next_owned;
+            current = current.?.next;
         }
 
         return max_priority;
@@ -320,39 +322,13 @@ fn readRegister(comptime register: []const u8) u32 {
     );
 }
 
-const DataType = f32;
-const delta: DataType = if (DataType == u32) 1 else 0.1;
-var counter: DataType = 0;
-
-var t0: u32 = 0;
-var t1: u32 = 0;
-var timing: u32 = 0;
-var max_timing: u32 = std.math.minInt(u32);
-var min_timing: u32 = std.math.maxInt(u32);
+var mutex: Mutex = .{};
 
 fn taskA() noreturn {
-    const ptr: *volatile DataType = &counter;
-    for (0..10000) |_| {
-        const value = ptr.*;
-        asm volatile (
-            \\movw    r1, #4100       @ 0x1004
-            \\movt    r1, #57344      @ 0xe000
-            \\ldr     r1, [r1, #0]
-            \\add     r1, r1, #5
-            \\str     r1, [%[t0_addr]]
-            \\bl yield
-            :
-            : [t0_addr] "r" (&t0),
-            : .{
-              .memory = true,
-              .r0 = true,
-              .r1 = true,
-              .r2 = true,
-              .r3 = true,
-              .r12 = true,
-              .lr = true,
-            });
-        ptr.* = value + delta;
+    {
+        mutex.lock();
+        defer mutex.unlock();
+        sleep(1000);
     }
     while (true) {
         asm volatile ("nop");
@@ -360,37 +336,9 @@ fn taskA() noreturn {
 }
 
 fn taskB() noreturn {
-    const ptr: *volatile DataType = &counter;
-    for (0..10000) |_| {
-        const value = ptr.*;
-        asm volatile (
-            \\movw    r0, #4100       @ 0x1004
-            \\movt    r0, #57344      @ 0xe000
-            \\push    {r0,r7}
-            \\bl      yield
-            \\pop    {r0,r7}
-            \\ldr     r2, [r0, #0]
-            \\str     r2, [%[t1_addr]]
-            :
-            : [t1_addr] "r" (&t1),
-            : .{
-              .memory = true,
-              .r0 = true,
-              .r1 = true,
-              .r2 = true,
-              .r3 = true,
-              .r12 = true,
-              .lr = true,
-            });
-        timing = t1 -% t0;
-        if (timing > max_timing) {
-            max_timing = timing;
-        }
-        if (timing < min_timing) {
-            min_timing = timing;
-        }
-        ptr.* = value + delta;
-    }
+    sleep(1);
+    mutex.lock();
+    mutex.unlock();
     while (true) {
         asm volatile ("nop");
     }
@@ -432,7 +380,7 @@ pub const Mutex = struct {
     owner_index: ?usize = null,
     waiting: std.bit_set.Static(max_tasks) = .empty,
 
-    next_owned: ?*Mutex = null,
+    owned_node: std.SinglyLinkedList.Node = .{},
 
     pub fn lock(self: *Mutex) void {
         const prev = enterCritical();
@@ -447,8 +395,7 @@ pub const Mutex = struct {
 
             // Add this mutex to the list of owned mutex of the task
             // We add it at the beginning as it's simpler
-            self.next_owned = tasks[cti].owned_mutex;
-            tasks[cti].owned_mutex = self;
+            tasks[cti].owned_mutex.prepend(&self.owned_node);
         } else {
             // If someone is currently owning the mutex, we put ourselves in the waitlist
             // and mark ourselves blocked
@@ -476,7 +423,7 @@ pub const Mutex = struct {
         const current_task = &tasks[cti];
 
         // We remove this mutex from the list of owned mutex
-        removeFromLinkedList(&current_task.owned_mutex, self);
+        current_task.owned_mutex.remove(&self.owned_node);
 
         if (popHighestPriorityWaiter(&self.waiting)) |next_index| {
             const next_task = &tasks[next_index];
@@ -488,8 +435,7 @@ pub const Mutex = struct {
 
             // Add this mutex to the list of owned mutex of the task
             // We add it at the beginning as it's simpler
-            self.next_owned = next_task.owned_mutex;
-            next_task.owned_mutex = self;
+            next_task.owned_mutex.prepend(&self.owned_node);
 
             // Recompute the new task priority from currently owned mutexes or restore the base priority
             current_task.priority = current_task.effectivePriority();
@@ -504,7 +450,7 @@ pub const Mutex = struct {
         }
     }
 
-    fn highestWaitingPriority(self: *Mutex) ?u8 {
+    fn highestWaitingPriority(self: *const Mutex) ?u8 {
         var priority: ?u8 = null;
         var it = self.waiting.iterator(.{});
         while (it.next()) |index| {
@@ -515,22 +461,6 @@ pub const Mutex = struct {
         return priority;
     }
 };
-
-fn removeFromLinkedList(initial: *?*Mutex, needle: *Mutex) void {
-    var current: *?*Mutex = initial;
-    while (true) {
-        if (current.* == null) {
-            @panic("The mutex wasn't in the list of owned mutex");
-        }
-
-        if (current.*.? == needle) {
-            current.* = needle.next_owned;
-            needle.next_owned = null;
-            break;
-        }
-        current = &current.*.?.next_owned;
-    }
-}
 
 pub const Semaphore = struct {
     count: usize,
