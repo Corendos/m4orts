@@ -320,45 +320,79 @@ fn readRegister(comptime register: []const u8) u32 {
     );
 }
 
-var counter: u32 = 0;
+const DataType = f32;
+const delta: DataType = if (DataType == u32) 1 else 0.1;
+var counter: DataType = 0;
 
 var t0: u32 = 0;
 var t1: u32 = 0;
 var timing: u32 = 0;
+var max_timing: u32 = std.math.minInt(u32);
+var min_timing: u32 = std.math.maxInt(u32);
 
 fn taskA() noreturn {
-    const ptr: *volatile u32 = &counter;
-    while (true) {
+    const ptr: *volatile DataType = &counter;
+    for (0..10000) |_| {
         const value = ptr.*;
         asm volatile (
             \\movw    r1, #4100       @ 0x1004
             \\movt    r1, #57344      @ 0xe000
             \\ldr     r1, [r1, #0]
-            \\sub     r1, r1, #2
+            \\add     r1, r1, #5
             \\str     r1, [%[t0_addr]]
             \\bl yield
             :
             : [t0_addr] "r" (&t0),
-            : .{ .memory = true, .r1 = true });
-        ptr.* = value + 1;
+            : .{
+              .memory = true,
+              .r0 = true,
+              .r1 = true,
+              .r2 = true,
+              .r3 = true,
+              .r12 = true,
+              .lr = true,
+            });
+        ptr.* = value + delta;
+    }
+    while (true) {
+        asm volatile ("nop");
     }
 }
 
 fn taskB() noreturn {
-    const ptr: *volatile u32 = &counter;
-    while (true) {
+    const ptr: *volatile DataType = &counter;
+    for (0..10000) |_| {
         const value = ptr.*;
         asm volatile (
             \\movw    r0, #4100       @ 0x1004
             \\movt    r0, #57344      @ 0xe000
+            \\push    {r0,r7}
             \\bl      yield
+            \\pop    {r0,r7}
             \\ldr     r2, [r0, #0]
             \\str     r2, [%[t1_addr]]
             :
             : [t1_addr] "r" (&t1),
-            : .{ .memory = true, .r0 = true, .r1 = true, .r2 = true });
+            : .{
+              .memory = true,
+              .r0 = true,
+              .r1 = true,
+              .r2 = true,
+              .r3 = true,
+              .r12 = true,
+              .lr = true,
+            });
         timing = t1 -% t0;
-        ptr.* = value + 1;
+        if (timing > max_timing) {
+            max_timing = timing;
+        }
+        if (timing < min_timing) {
+            min_timing = timing;
+        }
+        ptr.* = value + delta;
+    }
+    while (true) {
+        asm volatile ("nop");
     }
 }
 
