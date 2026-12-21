@@ -24,7 +24,6 @@ pub fn build(b: *std.Build) !void {
             .name = "ATSAMD51P20A",
             .url = "https://www.microchip.com/en-us/product/atsamd51p20a",
             .register_definition = .{
-                //.zig = b.path("src/chip.zig"),
                 .atdf = b.path("src/chips/ATSAMD51P20A.atdf"),
             },
             .memory_regions = &.{
@@ -34,9 +33,6 @@ pub fn build(b: *std.Build) !void {
                 .{ .tag = .flash, .offset = 0x00804000, .length = 512, .access = .rwx }, // NVM User Row
             },
         },
-        //.hal = .{
-        //    .root_source_file = b.path("src/hal.zig"),
-        //},
     };
 
     const firmware = mb.add_firmware(.{

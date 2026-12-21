@@ -1,6 +1,8 @@
 const std = @import("std");
-const config = @import("config.zig");
+
 const microzig = @import("microzig");
+
+const config = @import("config.zig");
 const hal = @import("hal.zig");
 
 const PB01 = hal.Pin.init(.b, 1);
@@ -33,4 +35,16 @@ pub fn microSleep(us: u32) void {
         :
         : [cycle] "{r0}" (i),
         : .{});
+}
+
+pub fn enableDebugCounter() void {
+    microzig.chip.peripherals.CoreDebug.DEMCR.write_raw(1 << 24);
+    microzig.chip.peripherals.DWT.CYCCNT = 0;
+    microzig.chip.peripherals.DWT.CTRL.raw |= 1;
+}
+
+fn readRegister(comptime register: []const u8) u32 {
+    return asm volatile ("mrs %[ret], " ++ register
+        : [ret] "=r" (-> u32),
+    );
 }
