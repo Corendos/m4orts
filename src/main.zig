@@ -31,14 +31,13 @@ fn defaultHandler() callconv(.c) void {
 
 pub fn main() !void {
     enableFpu();
+    enableDebugCounter();
     debug.configureDebugLed();
     idle_task = .create(idleTask, &idle_stack, 0);
     const task_a: Task = .create(taskA, &stacks[task_count], 1);
     addTask(task_a);
     const task_b: Task = .create(taskB, &stacks[task_count], 1);
     addTask(task_b);
-    const task_c: Task = .create(taskC, &stacks[task_count], 1);
-    addTask(task_c);
     start();
 }
 
@@ -311,7 +310,7 @@ fn initSysTick(cycles: u32) void {
     });
 }
 
-fn yield() void {
+export fn yield() void {
     microzig.chip.peripherals.SystemControl.ICSR.write_raw(1 << 28);
 }
 
@@ -321,89 +320,45 @@ fn readRegister(comptime register: []const u8) u32 {
     );
 }
 
-const task_a_sentinels: [16]f32 = .{
-    0.1,
-    0.2,
-    0.3,
-    0.4,
-    0.5,
-    0.6,
-    0.7,
-    0.8,
-    0.9,
-    0.10,
-    0.11,
-    0.12,
-    0.13,
-    0.14,
-    0.15,
-    0.16,
-};
+var counter: u32 = 0;
+
+var t0: u32 = 0;
+var t1: u32 = 0;
+var timing: u32 = 0;
 
 fn taskA() noreturn {
-    var actual: [16]f32 = undefined;
-    asm volatile (
-        \\vldmia %[src], {s16-s31}
-        :
-        : [src] "r" (&task_a_sentinels),
-        : .{ .memory = true });
-    yield();
-    asm volatile (
-        \\vstmia %[dst], {s16-s31}
-        :
-        : [dst] "r" (&actual),
-        : .{ .memory = true });
-    if (!std.mem.eql(f32, &task_a_sentinels, &actual)) @panic("FPU Task A corrupted");
-    while (true) {
-        asm volatile ("nop");
-    }
-}
-
-const task_b_sentinels: [16]f32 = .{
-    1.1,
-    1.2,
-    1.3,
-    1.4,
-    1.5,
-    1.6,
-    1.7,
-    1.8,
-    1.9,
-    1.10,
-    1.11,
-    1.12,
-    1.13,
-    1.14,
-    1.15,
-    1.16,
-};
-
-fn taskB() noreturn {
-    var actual: [16]f32 = undefined;
-    asm volatile (
-        \\vldmia %[src], {s16-s31}
-        :
-        : [src] "r" (&task_b_sentinels),
-        : .{ .memory = true });
-    yield();
-    asm volatile (
-        \\vstmia %[dst], {s16-s31}
-        :
-        : [dst] "r" (&actual),
-        : .{ .memory = true });
-    if (!std.mem.eql(f32, &task_b_sentinels, &actual)) @panic("FPU Task B corrupted");
-    while (true) {
-        asm volatile ("nop");
-    }
-}
-
-fn taskC() noreturn {
-    var int_counter: u32 = 0;
-    const ptr: *volatile u32 = &int_counter;
+    const ptr: *volatile u32 = &counter;
     while (true) {
         const value = ptr.*;
-        yield();
-        ptr.* = value +% 1;
+        asm volatile (
+            \\movw    r1, #4100       @ 0x1004
+            \\movt    r1, #57344      @ 0xe000
+            \\ldr     r1, [r1, #0]
+            \\sub     r1, r1, #2
+            \\str     r1, [%[t0_addr]]
+            \\bl yield
+            :
+            : [t0_addr] "r" (&t0),
+            : .{ .memory = true, .r1 = true });
+        ptr.* = value + 1;
+    }
+}
+
+fn taskB() noreturn {
+    const ptr: *volatile u32 = &counter;
+    while (true) {
+        const value = ptr.*;
+        asm volatile (
+            \\movw    r0, #4100       @ 0x1004
+            \\movt    r0, #57344      @ 0xe000
+            \\bl      yield
+            \\ldr     r2, [r0, #0]
+            \\str     r2, [%[t1_addr]]
+            :
+            : [t1_addr] "r" (&t1),
+            : .{ .memory = true, .r0 = true, .r1 = true, .r2 = true });
+        timing = t1 -% t0;
+        ptr.* = value + 1;
     }
 }
 
@@ -413,17 +368,19 @@ fn idleTask() noreturn {
     }
 }
 
+const kernel_basepri: u32 = 4 << 5;
+
 fn enterCritical() u32 {
     return asm volatile (
-        \\mrs %[ret], primask
-        \\cpsid i
-        : [ret] "=r" (-> u32),
-        :
+        \\mrs %[ret], basepri
+        \\msr basepri_max, %[pri]
+        : [ret] "=&r" (-> u32),
+        : [pri] "r" (kernel_basepri),
         : .{ .memory = true });
 }
 
 fn exitCritical(prev: u32) void {
-    asm volatile ("msr primask, %[prev]"
+    asm volatile ("msr basepri, %[prev]"
         :
         : [prev] "r" (prev),
         : .{ .memory = true });
@@ -688,4 +645,10 @@ fn enableFpu() void {
         \\dsb
         \\isb
     );
+}
+
+fn enableDebugCounter() void {
+    microzig.chip.peripherals.CoreDebug.DEMCR.write_raw(1 << 24);
+    microzig.chip.peripherals.DWT.CYCCNT = 0;
+    microzig.chip.peripherals.DWT.CTRL.raw |= 1;
 }
