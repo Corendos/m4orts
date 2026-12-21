@@ -1,6 +1,8 @@
 const std = @import("std");
 
 const microzig = @import("microzig");
+
+const hal = @import("hal.zig");
 const os = @import("os.zig");
 
 const Uart = @This();
@@ -35,7 +37,7 @@ pub fn transmitHandler() callconv(.c) void {
             std.debug.assert(wakeup_task.current_syscall == .uart_write);
             wakeup_task.state = .ready;
             wakeup_task.current_syscall = .invalid;
-            wakeup_task.savedExtendedContext().r0 = @intFromEnum(os.Result.ok);
+            wakeup_task.savedExtendedContext().r0 = @backingInt(os.Result.ok);
             uart_0_context.tx_wait = .unused;
         }
     }
@@ -52,7 +54,7 @@ pub fn receiveHandler() callconv(.c) void {
         std.debug.assert(wakeup_task.current_syscall == .uart_read);
         wakeup_task.state = .ready;
         wakeup_task.current_syscall = .invalid;
-        wakeup_task.savedExtendedContext().r0 = @intFromEnum(os.Result.ok);
+        wakeup_task.savedExtendedContext().r0 = @backingInt(os.Result.ok);
         uart_0_context.rx_wait = .unused;
     }
 }
@@ -206,9 +208,11 @@ pub fn configure() void {
     // PC25 is SERCOM0/PAD3
     microzig.chip.peripherals.MCLK.APBAMASK.modify(.{ .SERCOM0_ = 1 });
 
-    microzig.chip.peripherals.PORT.GROUP[1].PINCFG[24].modify(.{ .PMUXEN = 1 });
-    microzig.chip.peripherals.PORT.GROUP[1].PINCFG[25].modify(.{ .PMUXEN = 1 });
-    microzig.chip.peripherals.PORT.GROUP[1].PMUX[12].modify(.{ .PMUXE = .C, .PMUXO = .C });
+    microzig.chip.peripherals.GCLK.PCHCTRL[7].modify(.{ .GEN = .GCLK0, .CHEN = 1 });
+    while (microzig.chip.peripherals.GCLK.PCHCTRL[7].read().CHEN != 1) {}
+
+    hal.Pin.init(.b, 24).setAlternateFunction(.c);
+    hal.Pin.init(.b, 25).setAlternateFunction(.c);
     microzig.chip.peripherals.SERCOM0.USART_INT.CTRLA.modify(.{
         .MODE = .USART_INT_CLK,
         .CMODE = .ASYNC,
